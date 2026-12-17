@@ -726,7 +726,7 @@ function viewProjects(main, r) {
   $('#newProj', main)?.addEventListener('click', () => projectModal());
 }
 function projectCard(p) {
-  const ts = C.tasksOf(p.id);
+  const ts = C.projectTasks(p.id);
   const done = ts.filter(C.isDone).length, od = ts.filter(C.isOverdue).length;
   const late = p.status !== 'completed' && p.dueDate && p.dueDate < today();
   return `<div class="pcard" style="--c:${esc(p.color)}" data-proj="${esc(p.id)}">
@@ -781,7 +781,7 @@ function viewProject(main, id, tab) {
   const p = byId('projects', id);
   if (!p || p.del || (p.draft && !C.canManageProject(p)) || (!p.draft && !projects().some((x) => x.id === p.id))) { main.innerHTML = `<div class="card empty">${esc(t('Project not found.'))} <a href="#/projects">${esc(t('Back to projects'))}</a></div>`; return; }
   const mgr = C.canManageProject(p);
-  const ts = C.tasksOf(p.id);
+  const ts = C.tasksOf(p.id), all = C.projectTasks(p.id);
   const hours = rows('timelogs').filter((l) => l.projectId === p.id).reduce((s, l) => s + Number(l.hours || 0), 0);
   const late = p.status !== 'completed' && p.dueDate && p.dueDate < today();
   const tabs = [['list', t('List')], ['board', t('Board')], ['timeline', t('Timeline')], ['notes', t('Notes')], ['time', t('Time')]];
@@ -794,10 +794,10 @@ function viewProject(main, id, tab) {
     ${p.draft ? `<div class="card" style="margin-bottom:16px;background:#fff8e6;border-color:#f2d58a;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="tag draft">${esc(t('Draft'))}</span><span class="grow small">${esc(t('Only Leaders and Supervisors see this draft. Check names, dates and assignees, then publish it for the team.'))}</span><button class="btn primary" id="pubProj">${esc(t('Publish'))}</button></div>` : ''}
     <div class="stat-strip">
       <div class="kpi"><span class="lbl">${esc(t('Progress'))}</span><span class="val">${C.projectProgress(p.id)}%</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('Tasks'))}</span><span class="val">${ts.length}</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('Done'))}</span><span class="val">${ts.filter(C.isDone).length}</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('In progress'))}</span><span class="val">${ts.filter((x) => x.status === 'in_progress' || x.status === 'review').length}</span></div>
-      <div class="kpi ${ts.some(C.isOverdue) ? 'alert' : ''}"><span class="lbl">⚠ ${esc(t('Overdue'))}</span><span class="val">${ts.filter(C.isOverdue).length}</span></div>
+      <div class="kpi"><span class="lbl">${esc(t('Tasks'))}</span><span class="val">${all.length}</span></div>
+      <div class="kpi"><span class="lbl">${esc(t('Done'))}</span><span class="val">${all.filter(C.isDone).length}</span></div>
+      <div class="kpi"><span class="lbl">${esc(t('In progress'))}</span><span class="val">${all.filter((x) => x.status === 'in_progress' || x.status === 'review').length}</span></div>
+      <div class="kpi ${all.some(C.isOverdue) ? 'alert' : ''}"><span class="lbl">⚠ ${esc(t('Overdue'))}</span><span class="val">${all.filter(C.isOverdue).length}</span></div>
       <div class="kpi"><span class="lbl">${esc(t('Hours logged'))}</span><span class="val">${fmtHours(hours)}</span></div>
     </div>
     <div class="tabs">${tabs.map(([k, l]) => `<a href="#/projects/${esc(p.id)}/${k}" class="${tab === k ? 'on' : ''}">${esc(l)}</a>`).join('')}</div>
@@ -1606,7 +1606,7 @@ function bindNotices(el) {
   $$('[data-ntf]', el).forEach((r) => r.addEventListener('click', () => {
     const n = C.notifications().find((x) => x.key === r.dataset.ntf);
     if (!n) return;
-    if (n.task) openTask(n.task); else if (n.proj) location.hash = `#/projects/${n.proj}`; else if (n.notice) $(`[data-notice="${n.notice}"]`)?.scrollIntoView({ behavior: 'smooth' });
+    if (n.task) openTask(n.task); else if (n.proj) location.hash = `#/projects/${n.proj}`; else if (n.report) location.hash = '#/reports'; else if (n.notice) $(`[data-notice="${n.notice}"]`)?.scrollIntoView({ behavior: 'smooth' });
   }));
   $('#ntfRead', el)?.addEventListener('click', async () => { try { await C.save('members', S.me.id, { notifSeenAt: Date.now() }); } catch (e) { toast(errMsg(e), true); } });
   $('#ntfMore', el)?.addEventListener('click', () => { ui.ntfAll = !ui.ntfAll; remember(); render(); });
@@ -1657,7 +1657,7 @@ function viewReports(main) {
     const ok = r && !r.del && (r.body || '').trim();
     return `<tr class="click" data-rep="${esc(m.id)}"><td>${person(m.id)}</td><td>${roleTag(m.role)}</td><td>${teamTag(m.teamId)}</td>
       <td>${ok ? `<span class="tag" style="background:#e3f6e8;color:#0a6b22">✓ ${esc(t('Submitted'))}</span>` : `<span class="tag" style="background:#fdecec;color:#b42323">${esc(t('Not yet'))}</span>`}</td>
-      <td class="small muted">${ok ? esc((r.body || '').trim().split('\n')[0].slice(0, 90)) : ''}</td><td class="small">${ok && Object.keys(r.cmts || {}).length ? `💬 ${Object.keys(r.cmts).length}` : ''}</td></tr>`;
+      <td class="small muted">${ok ? esc((r.body || '').trim().split('\n')[0].slice(0, 90)) : ''}</td><td class="small">${ok && C.reportComments(r.id).length ? `💬 ${C.reportComments(r.id).length}` : ''}</td></tr>`;
   };
   const submitted = shownPeople.filter((m) => (byId('reports', C.reportId(m.id, week))?.body || '').trim()).length;
   main.innerHTML = `
@@ -1665,18 +1665,18 @@ function viewReports(main) {
     ${mine ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>${esc(t('My report this week'))}</h2><span class="muted small">${esc(wkLabel(thisWeek))}</span><span class="grow"></span><span class="small muted" id="rState">${myR?.body ? esc(t('Saved')) : ''}</span></div>
       <textarea id="rBody" class="report-box" placeholder="${esc(t('What did you finish this week? What is in progress? Any problems or help needed? Plans for next week?'))}">${esc(myR?.body || '')}</textarea>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><button class="btn primary" id="rSave">${esc(t('Save report'))}</button><span class="small muted">${esc(t('Locks at the end of Sunday {d}.', { d: fmtDate(addDays(thisWeek, 6)) }))}</span></div>
-      ${myR?.cmts ? reportComments(myR) : ''}</div>` : ''}
+      ${myR ? reportComments(myR) : ''}</div>` : ''}
     ${people.length ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>${esc(C.isLeader() ? t('Team reports') : t('My team\'s reports'))}</h2><span class="count-badge">${submitted}/${shownPeople.length}</span><span class="grow"></span>
         <button class="btn icon" id="rPrev">←</button><b style="min-width:160px;text-align:center">${esc(wkLabel(week))}</b><button class="btn icon" id="rNext" ${week >= thisWeek ? 'disabled' : ''}>→</button><button class="btn sm" id="rNow">${esc(t('This week'))}</button>
         ${C.isLeader() ? `<select id="rTeam">${options(teams().map((x) => [x.id, x.name]), team, { empty: t('All teams') })}</select>` : ''}</div>
       <div class="table-wrap"><table class="tbl"><tbody>${shownPeople.map(repRow).join('') || `<tr><td class="empty">${esc(t('No people match.'))}</td></tr>`}</tbody></table></div></div>` : ''}
-    ${mine && myPast.length ? `<div class="card"><div class="card-head"><h2>${esc(t('My earlier reports'))}</h2></div>${myPast.map((r) => `<details class="rep-old"><summary><b>${esc(wkLabel(r.week))}</b>${Object.keys(r.cmts || {}).length ? ` · 💬 ${Object.keys(r.cmts).length}` : ''}</summary><div class="notes-box">${esc(r.body || '-')}</div>${reportComments(r)}</details>`).join('')}</div>` : ''}`;
+    ${mine && myPast.length ? `<div class="card"><div class="card-head"><h2>${esc(t('My earlier reports'))}</h2></div>${myPast.map((r) => `<details class="rep-old"><summary><b>${esc(wkLabel(r.week))}</b>${C.reportComments(r.id).length ? ` · 💬 ${C.reportComments(r.id).length}` : ''}</summary><div class="notes-box">${esc(r.body || '-')}</div>${reportComments(r)}</details>`).join('')}</div>` : ''}`;
   $('#rSave', main)?.addEventListener('click', async () => {
     const body = $('#rBody', main).value;
     try {
       const id = C.reportId(S.me.id, thisWeek);
       if (byId('reports', id)) await C.save('reports', id, { body });
-      else await C.save('reports', id, { memberId: S.me.id, teamId: C.myTeam(), role: S.me.role, week: thisWeek, body, lockAt: C.parse(addDays(thisWeek, 7)).getTime(), cmts: {}, createdAt: Date.now() });
+      else await C.save('reports', id, { memberId: S.me.id, teamId: C.myTeam(), role: S.me.role, week: thisWeek, body, lockAt: C.parse(addDays(thisWeek, 7)).getTime(), createdAt: Date.now() });
       toast(t('Report saved.'));
     } catch (e) { toast(errMsg(e), true); }
   });
@@ -1688,7 +1688,7 @@ function viewReports(main) {
   $$('[data-rep]', main).forEach((r) => r.addEventListener('click', () => reportModal(r.dataset.rep, week)));
 }
 function reportComments(r) {
-  const cs = Object.entries(r.cmts || {}).map(([id, c]) => ({ id, ...c })).sort((a, b) => (a.at || 0) - (b.at || 0));
+  const cs = C.reportComments(r.id);
   if (!cs.length) return '';
   return `<div style="margin-top:10px">${cs.map((c) => `<div class="comment">${avatar(byId('members', c.by))}<div class="b"><div class="who"><b>${esc(memberName(c.by))}</b> · ${esc(new Date(c.at || Date.now()).toLocaleString(lang() === 'vi' ? 'vi-VN' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' }))}</div><div style="white-space:pre-wrap">${esc(c.body)}</div></div></div>`).join('')}</div>`;
 }
@@ -1705,7 +1705,7 @@ function reportModal(memberId, week) {
     submit: t('Send comment'),
     onSubmit: has ? async (fd) => {
       if (!(fd.cmt || '').trim()) throw new Error(t('Write a comment first.'));
-      await C.save('reports', id, { cmts: { [C.newId('reports')]: { by: S.me.id, body: fd.cmt.trim(), at: Date.now() } } });
+      await C.save('rcomments', null, { reportId: id, owner: r.memberId, teamId: r.teamId, role: r.role, by: S.me.id, body: fd.cmt.trim(), at: Date.now() });
       toast(t('Comment sent.'));
     } : undefined,
   });
@@ -1722,7 +1722,7 @@ function viewBoard(main) {
     <div class="page-head"><div class="grow"><h1>${esc(t('Whiteboard'))}</h1><div class="subtitle">${esc(t('Sticky notes for the team: ideas, reminders, things to share. Drag a note to move it.'))}</div></div>
       ${C.isLeader() ? `<select id="bTeam" style="width:auto">${options(teams().map((x) => [x.id, x.name]), team)}</select>` : teamTag(team)}
       <button class="btn primary" id="bAdd">+ ${esc(t('Add a note'))}</button></div>
-    <div class="board" id="board">${notes.map((n) => `<div class="sticky" data-note="${esc(n.id)}" style="left:${(Number(n.x) || 0) * 100}%;top:${(Number(n.y) || 0) * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${Math.max(1, Math.round(((n.z || 0) % 1e7) / 1e3))}">
+    <div class="board" id="board">${notes.map((n, i) => `<div class="sticky" data-note="${esc(n.id)}" style="left:${(Number(n.x) || 0) * 100}%;top:${(Number(n.y) || 0) * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
         <div class="sticky-text">${esc(n.text)}</div>
         <div class="sticky-foot">${avatar(byId('members', n.authorId))}<span class="small">${esc((memberName(n.authorId) || '').split(' ').slice(-1)[0])}</span><span class="grow"></span>
           ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`).join('')}
@@ -1740,13 +1740,14 @@ function viewBoard(main) {
       const br = board.getBoundingClientRect(), r = el.getBoundingClientRect();
       const dx = e.clientX - r.left, dy = e.clientY - r.top;
       let moved = false;
-      S.dragging = true; el.classList.add('dragging'); el.style.zIndex = 9999; el.setPointerCapture(e.pointerId);
+      const z0 = el.style.zIndex;
+      S.dragging = true; el.classList.add('dragging'); el.style.zIndex = notes.length + 10; el.setPointerCapture(e.pointerId);
       const pos = (ev) => ({ x: Math.min(Math.max(0, (ev.clientX - br.left - dx) / br.width), 1 - r.width / br.width), y: Math.min(Math.max(0, (ev.clientY - br.top - dy) / br.height), 1 - r.height / br.height) });
       const move = (ev) => { moved = true; const p = pos(ev); el.style.left = p.x * 100 + '%'; el.style.top = p.y * 100 + '%'; };
       const up = async (ev) => {
         el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
         el.classList.remove('dragging'); S.dragging = false;
-        if (!moved) { render(); return; }
+        if (!moved) { el.style.zIndex = z0; return; } // a click or double-click: leave the note as it was
         const p = pos(ev);
         try { await C.save('notes', el.dataset.note, { x: Math.round(p.x * 1000) / 1000, y: Math.round(p.y * 1000) / 1000, z: Date.now() }); } catch (er) { toast(errMsg(er), true); render(); }
       };

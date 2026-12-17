@@ -450,6 +450,7 @@ export const VI = {
   'Send comment': 'Gửi nhận xét',
   'Write a comment first.': 'Hãy viết nhận xét trước.',
   'Comment sent.': 'Đã gửi nhận xét.',
+  '{name} commented on your weekly report': '{name} đã nhận xét báo cáo tuần của bạn',
   'Whiteboard': 'Bảng ghi chú',
   'You are not in a team yet, so there is no team whiteboard to show.': 'Bạn chưa thuộc team nào nên chưa có bảng ghi chú của team.',
   'Sticky notes for the team: ideas, reminders, things to share. Drag a note to move it.': 'Giấy note của team: ý tưởng, nhắc việc, chia sẻ. Kéo thả để di chuyển giấy note.',

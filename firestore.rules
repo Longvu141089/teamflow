@@ -26,6 +26,12 @@ service cloud.firestore {
     function memberAfter(mid) { return getAfter(/databases/$(database)/documents/members/$(mid)).data; }
     function memberBefore(mid) { return get(/databases/$(database)/documents/members/$(mid)).data; }
     // people on a task: assigneeIds (several people) or, on older tasks, a single assigneeId
+    function canReadRep(r) { return active() && (r.memberId == me() || isLeader() || (supOf(r.teamId) && r.role == 'member')); }
+    function weekMs(w) { return timestamp.date(int(w.split('-')[0]), int(w.split('-')[1]), int(w.split('-')[2])).toMillis(); }
+    function repCommentOk(r) {
+      return d().owner == r.memberId && d().teamId == r.teamId && d().role == r.role
+        && (isLeader() || (supOf(r.teamId) && r.role == 'member'));
+    }
     function onTask(tk) { return me() in tk.get('assigneeIds', [tk.get('assigneeId', null)]); }
     function approved(tk) { return tk.get('approval', 'approved') == 'approved'; }
     function projectOf(tk) { return get(/databases/$(database)/documents/projects/$(tk.projectId)).data; }
@@ -167,16 +173,26 @@ service cloud.firestore {
     // ---------- weekly reports (id = memberId_week). The author edits until lockAt (end of that week);
     // the Leader, or the Supervisor of a Member's team, adds comments.
     match /reports/{rid} {
-      allow read: if active();
+      allow read: if canReadRep(resource.data);
       allow create: if stamped() && (isLeader()
         || (active() && acct().role != 'leader' && d().memberId == me() && rid == me() + '_' + d().week
             && d().teamId == myTeam() && d().role == acct().role && d().lockAt is int
+            && d().week is string && d().week.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+            && d().lockAt > weekMs(d().week) + 6 * 86400000 && d().lockAt < weekMs(d().week) + 8 * 86400000
             && d().lockAt > request.time.toMillis() && d().lockAt < request.time.toMillis() + 8 * 86400000
-            && d().get('cmts', {}).size() == 0));
+            && !('cmts' in d())));
       allow update: if stamped() && (isLeader()
-        || (active() && old().memberId == me() && onlyChanged(['body', 'u']) && request.time.toMillis() < old().lockAt)
-        || (supOf(old().teamId) && old().role == 'member' && onlyChanged(['cmts', 'u'])
-            && d().cmts.diff(old().get('cmts', {})).removedKeys().size() == 0));
+        || (active() && old().memberId == me() && onlyChanged(['body', 'u']) && request.time.toMillis() < old().lockAt));
+    }
+
+    // ---------- comments on weekly reports: same readers as the report; written by the Leader,
+    // or by the Supervisor of a Member's team
+    match /rcomments/{cid} {
+      allow read: if active() && (resource.data.owner == me() || isLeader()
+        || (supOf(resource.data.teamId) && resource.data.role == 'member'));
+      allow create: if stamped() && active() && d().by == me() && d().body is string
+        && repCommentOk(get(/databases/$(database)/documents/reports/$(d().reportId)).data);
+      allow update: if stamped() && (isLeader() || (active() && old().by == me() && onlyChanged(['body', 'del', 'u'])));
     }
 
     // ---------- whiteboard sticky notes: anyone in the team adds and moves notes; text and colour by the author or a manager

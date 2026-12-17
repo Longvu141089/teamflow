@@ -26,7 +26,7 @@ if (configured || useEmu) {
 }
 
 // ------------------------------------------------------------------ state
-export const COLLECTIONS = ['members', 'teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'notes', 'announcements'];
+export const COLLECTIONS = ['members', 'teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'rcomments', 'notes', 'announcements'];
 export const S = {
   user: null,       // Firebase auth user
   me: null,         // members doc of the signed-in person
@@ -62,6 +62,8 @@ export const projects = () => {
 export const draftProjects = () => rows('projects').filter((p) => p.draft && canManageProject(p));
 // approved tasks of one project (drafts included)
 export const tasksOf = (pid) => rows('tasks').filter((x) => x.projectId === pid && isApproved(x) && visibleTask(x));
+// every approved task of a project, for counts and progress (a Member may not see all of them in lists)
+export const projectTasks = (pid) => rows('tasks').filter((x) => x.projectId === pid && isApproved(x));
 // tasks a Member proposed stay out of every list until a Leader/Supervisor approves them
 export const isApproved = (x) => !x.approval || x.approval === 'approved';
 const liveTasks = () => {
@@ -81,9 +83,36 @@ function toPlain(snap) {
   o.id = snap.id;
   return o;
 }
+// weekly reports and their comments are private: a Member reads only their own, a Supervisor also their
+// team's Members' ones, the Leader everything. Those listeners use plain equality queries (no index needed).
+function privateQueries(c) {
+  if (!['reports', 'rcomments'].includes(c) || !S.account || S.account.role === 'leader') return null;
+  const col = collection(db, c), mine = S.account.memberId, team = S.account.teamId;
+  const qs = [query(col, where(c === 'reports' ? 'memberId' : 'owner', '==', mine))];
+  if (S.account.role === 'supervisor' && team) qs.push(query(col, where('teamId', '==', team), where('role', '==', 'member')));
+  return qs;
+}
+function listenPrivate(c, qs) {
+  S.data[c].clear();
+  return Promise.all(qs.map((q) => new Promise((resolve) => {
+    let first = true;
+    const un = onSnapshot(q, (snap) => {
+      snap.docChanges().forEach((ch) => {
+        if (ch.type === 'removed') { S.data[c].delete(ch.doc.id); return; } // e.g. a refused write rolled back
+        const r = toPlain(ch.doc);
+        S.data[c].set(r.id, r);
+      });
+      if (first) { first = false; resolve(); }
+      notify();
+    }, (err) => { console.error('sync', c, err); if (first) { first = false; resolve(); } });
+    unsubs.push(un);
+  }))).then(() => { S.loaded.add(c); });
+}
 async function startSync(full = false) {
   stopSync();
   await Promise.all(COLLECTIONS.map(async (c) => {
+    const pq = privateQueries(c);
+    if (pq) return listenPrivate(c, pq);
     const col = collection(db, c);
     let since = 0;
     if (!full) {
@@ -391,6 +420,7 @@ export function unassignChanges(tk, memberId) {
 export const reportId = (memberId, week) => `${memberId}_${week}`;
 // who may read a report: the author, the Leader, and the Supervisor of a Member's team
 export const canReadReport = (r) => !!r && (r.memberId === S.me?.id || isLeader() || (isSup() && r.role === 'member' && !!myTeam() && r.teamId === myTeam()));
+export const reportComments = (rid) => rows('rcomments').filter((c) => c.reportId === rid).sort((a, b) => (a.at || 0) - (b.at || 0));
 export const writesReports = () => !!S.me && S.me.role !== 'leader';
 
 // ------------------------------------------------------------------ notices and notifications
@@ -412,7 +442,7 @@ export function notifications() {
       if (at > since && tk.assignedBy?.[me] !== me) out.push({ key: 'as' + tk.id, time: at, icon: '🆕', text: t('New task for you: {title}', { title: tk.title }), task: tk.id });
       if (!partDone(pt) && tk.dueDate && tk.dueDate <= wkEnd) {
         out.push(tk.dueDate < td
-          ? { key: 'od' + tk.id, time: wkMs, icon: '⚠️', text: t('Overdue: {title} (due {date})', { title: tk.title, date: tk.dueDate.split('-').reverse().slice(0, 2).join('/') }), task: tk.id, red: true }
+          ? { key: 'od' + tk.id, time: parse(addDays(tk.dueDate, 1)).getTime(), icon: '⚠️', text: t('Overdue: {title} (due {date})', { title: tk.title, date: tk.dueDate.split('-').reverse().slice(0, 2).join('/') }), task: tk.id, red: true }
           : { key: 'du' + tk.id, time: wkMs, icon: '⏰', text: t('Due this week: {title} ({date})', { title: tk.title, date: tk.dueDate.split('-').reverse().slice(0, 2).join('/') }), task: tk.id });
       }
     }
@@ -423,6 +453,7 @@ export function notifications() {
     if (myTeam() && p.teamId === myTeam() && p.createdBy !== me && at > since) out.push({ key: 'pj' + p.id, time: at, icon: '📁', text: t('New project in your team: {name}', { name: p.name }), proj: p.id });
     if (p.ownerId === me && p.status !== 'completed' && p.dueDate && p.dueDate >= td && p.dueDate <= wkEnd) out.push({ key: 'pd' + p.id, time: wkMs, icon: '⏰', text: t('Project due this week: {name}', { name: p.name }), proj: p.id });
   });
+  rows('rcomments').forEach((c) => { if (c.owner === me && c.by !== me && Number(c.at) > since) out.push({ key: 'rc' + c.id, time: Number(c.at), icon: '💬', text: t('{name} commented on your weekly report', { name: byId('members', c.by)?.name || '' }), report: c.reportId }); });
   liveAnnouncements().forEach((a) => { if (a.authorId !== me && Number(a.createdAt) > since) out.push({ key: 'an' + a.id, time: Number(a.createdAt), icon: '📌', text: a.title, notice: a.id }); });
   const seen = Number(S.me.notifSeenAt) || 0;
   return out.map((n) => ({ ...n, unread: n.time > seen })).sort((a, b) => b.time - a.time);
@@ -441,7 +472,7 @@ export function comments(taskId) {
   return rows('comments').filter((c) => c.taskId === taskId).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 export function projectProgress(pid) {
-  const ts = tasksOf(pid);
+  const ts = projectTasks(pid);
   if (!ts.length) return 0;
   return Math.round(ts.reduce((s, x) => s + (isDone(x) ? 100 : Number(x.progress) || 0), 0) / ts.length);
 }

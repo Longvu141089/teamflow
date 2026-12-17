@@ -192,7 +192,7 @@ export async function loadSampleData(prog) {
   [['minh', 'Done: invoice API endpoints, code review for Lan.\nIn progress: offline sync engine (65%).\nProblem: waiting for test data from QA.\nNext week: finish sync engine.'],
     ['lan', 'Done: login page fixes.\nIn progress: API development.\nNext week: start invoice history page.'],
     ['sup.dev', 'Team on track except the database task (overdue, discussed with Khoa).\nNext week: release planning for Mobile App v2.']]
-    .forEach(([u, body]) => { const p = people.find((x) => x[0] === u); B.set('reports', C.reportId(M[u], lastWeek), { memberId: M[u], teamId: T[p[3]], role: p[2], week: lastWeek, body, lockAt: C.parse(addDays(lastWeek, 7)).getTime(), cmts: {}, createdAt: Date.now() }); });
+    .forEach(([u, body]) => { const p = people.find((x) => x[0] === u); B.set('reports', C.reportId(M[u], lastWeek), { memberId: M[u], teamId: T[p[3]], role: p[2], week: lastWeek, body, lockAt: C.parse(addDays(lastWeek, 7)).getTime(), createdAt: Date.now() }); });
   await B.end();
   prog('');
 }
@@ -200,7 +200,7 @@ export async function loadSampleData(prog) {
 export async function removeSampleData(prog) {
   prog(t('Removing sample data...'));
   const B = new Batcher();
-  for (const c of ['teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'notes', 'announcements']) {
+  for (const c of ['teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'rcomments', 'notes', 'announcements']) {
     rows(c).filter((r) => r.sample).forEach((r) => B.set(c, r.id, { del: true }));
   }
   await B.end();

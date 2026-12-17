@@ -127,11 +127,18 @@ export async function loadSampleData(prog) {
     ['hlp', 1, 'Configure ticket categories', 'phuc', 'sup.ops', 'low', 'todo', -8, -2, 8, 25, 0, null],
   ];
   const tasksMade = [];
+  // a few tasks shared by two people (second person, hours, their own status, progress)
+  const SECOND = { 'Offline sync engine': ['bao', 30, 'in_progress', 40], 'ETL pipelines - sales data': ['ha', 20, 'todo', 0], 'Install Wi-Fi access points': ['trang', 16, 'done', 100] };
   TK.forEach(([pk, ph, title, a, lead, priority, status, s, d, est, progress, eff, comp]) => {
+    const parts = {}, ids = [];
+    if (a) { ids.push(M[a]); parts[M[a]] = { hours: est, status, progress, completedAt: comp == null ? null : day(comp) }; }
+    const two = SECOND[title];
+    if (two) { ids.push(M[two[0]]); parts[M[two[0]]] = { hours: two[1], status: two[2], progress: two[3], completedAt: two[2] === 'done' ? day(comp ?? 0) : null }; }
+    const top = ids.length > 1 ? C.rollUp(parts) : { status, progress, completedAt: comp == null ? null : day(comp) };
     const id = B.set('tasks', null, {
       projectId: P[pk], teamId: T[teamOf[pk]], phaseId: PH[pk][ph], title, description: `${t('Sample task')}: ${title}`,
-      assigneeId: a ? M[a] : null, leadId: lead ? M[lead] : null, priority, status, startDate: day(s), dueDate: day(d),
-      estHours: est, progress, effort: eff, completedAt: comp == null ? null : day(comp), createdBy: S.me.id, createdAt: Date.now(),
+      assigneeIds: ids, parts, assigneeId: null, leadId: lead ? M[lead] : null, priority, startDate: day(s), dueDate: day(d),
+      estHours: Object.values(parts).reduce((x, y) => x + y.hours, 0) || est, effort: eff, ...top, createdBy: S.me.id, createdAt: Date.now(),
     });
     tasksMade.push({ id, pk, a, s, d, status, comp, est, title });
   });

@@ -4,7 +4,7 @@ import {
   createUserWithEmailAndPassword, updatePassword, reauthenticateWithCredential, EmailAuthProvider,
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, doc, getDoc, getDocsFromCache, onSnapshot, query, where, writeBatch, serverTimestamp,
-  Timestamp, connectAuthEmulator, connectFirestoreEmulator, deleteApp, inMemoryPersistence, setPersistence,
+  Timestamp, deleteField, connectAuthEmulator, connectFirestoreEmulator, deleteApp, inMemoryPersistence, setPersistence,
 } from './fb.js';
 import { firebaseConfig, LOGIN_DOMAIN } from './firebase-config.js';
 import { t } from './i18n.js';
@@ -48,7 +48,11 @@ export const byId = (c, id) => (id ? S.data[c].get(id) : null);
 export const members = () => rows('members').sort((a, b) => a.name.localeCompare(b.name));
 export const activeMembers = () => members().filter((m) => m.active !== false);
 export const teams = () => rows('teams').sort((a, b) => a.name.localeCompare(b.name));
-export const projects = () => rows('projects');
+// draft projects (cloned, not yet published) stay out of every list, count and dashboard
+export const projects = () => rows('projects').filter((p) => !p.draft);
+export const draftProjects = () => rows('projects').filter((p) => p.draft && canManageProject(p));
+// approved tasks of one project (drafts included)
+export const tasksOf = (pid) => rows('tasks').filter((x) => x.projectId === pid && isApproved(x));
 // tasks a Member proposed stay out of every list until a Leader/Supervisor approves them
 export const isApproved = (x) => !x.approval || x.approval === 'approved';
 const liveTasks = () => {
@@ -189,7 +193,7 @@ async function createAuthUser(email, password) {
   }
 }
 
-const newId = (c) => doc(collection(db, c)).id;
+export const newId = (c) => doc(collection(db, c)).id;
 const stamp = (o) => ({ ...o, u: serverTimestamp() });
 
 // First run: the person who opens the app first creates the Leader account.
@@ -279,7 +283,7 @@ export function batch() {
     commit: () => b.commit(),
   };
 }
-export { serverTimestamp };
+export { serverTimestamp, deleteField };
 
 // ------------------------------------------------------------------ permissions
 export const role = () => S.me?.role || 'member';
@@ -291,12 +295,14 @@ export const myTeam = () => S.me?.teamId || null;
 export const canManageTeam = (teamId) => isLeader() || (isSup() && !!myTeam() && teamId === myTeam());
 export const canManageProject = (p) => !!p && canManageTeam(p.teamId);
 export const canManageTask = (tk) => !!tk && canManageTeam(tk.teamId);
-export const canUpdateTaskStatus = (tk) => canManageTask(tk) || (tk && isApproved(tk) && tk.assigneeId === S.me?.id);
+// a person may update their own part of an approved task; managers may update anyone's part
+export const canUpdatePart = (tk, memberId) => canManageTask(tk) || (!!tk && isApproved(tk) && memberId === S.me?.id && isAssigned(tk, memberId));
+export const canUpdateTaskStatus = (tk) => canManageTask(tk) || (!!tk && isApproved(tk) && isAssigned(tk, S.me?.id));
 // a Member may propose tasks in projects that belong to their own team
 export const canProposeTask = (p) => !!p && !!myTeam() && p.teamId === myTeam() && p.status !== 'completed';
 export const canManageMember = (m) => isLeader() || (isSup() && m.role === 'member' && (!m.teamId || m.teamId === myTeam()));
-// people a manager may assign work to
-export const assignable = () => activeMembers().filter((m) => isLeader() || m.teamId === myTeam() || m.id === S.me?.id);
+// people who can be ticked as assignees of a task in this team: its Members and Supervisors; the Leader may pick anyone
+export const assignable = (teamId) => activeMembers().filter((m) => isLeader() || (teamId ? m.teamId === teamId : m.teamId === myTeam()) || m.id === S.me?.id);
 
 // ------------------------------------------------------------------ dates
 const pad = (n) => String(n).padStart(2, '0');
@@ -307,10 +313,60 @@ export const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n
 export const diffDays = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
 export const startOfWeek = (s) => { const d = parse(s); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return ymd(d); };
 export const endOfWeek = (s) => addDays(startOfWeek(s), 6);
+// same day n months later (31 Jan + 1 month = 28/29 Feb)
+export const addMonths = (s, n) => { const d = parse(s); const day = d.getDate(); const r = new Date(d.getFullYear(), d.getMonth() + n, 1); r.setDate(Math.min(day, new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate())); return ymd(r); };
 export const startOfMonth = (s) => s.slice(0, 8) + '01';
 export const endOfMonth = (s) => { const d = parse(s); return ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0)); };
 export const isWeekend = (s) => { const g = parse(s).getDay(); return g === 0 || g === 6; };
 export function workdays(a, b) { let n = 0; for (let s = a; s <= b; s = addDays(s, 1)) if (!isWeekend(s)) n++; return n; }
+
+// ------------------------------------------------------------------ assignees
+// A task has assigneeIds (order kept) and parts {memberId: {hours, status, progress, completedAt}}: each person's own share.
+// Older tasks have a single assigneeId with the task's own status; they read as one part.
+export function assigneeIds(tk) {
+  if (!tk) return [];
+  if (Array.isArray(tk.assigneeIds)) return tk.assigneeIds;
+  return tk.assigneeId ? [tk.assigneeId] : [];
+}
+export const isAssigned = (tk, id) => !!id && assigneeIds(tk).includes(id);
+export function partOf(tk, id) {
+  if (!isAssigned(tk, id)) return null;
+  if (Array.isArray(tk.assigneeIds)) {
+    const p = tk.parts?.[id] || {};
+    return { id, hours: Number(p.hours) || 0, status: p.status || 'todo', progress: Number(p.progress) || 0, completedAt: p.completedAt || null };
+  }
+  return { id, hours: Number(tk.estHours) || 0, status: tk.status || 'todo', progress: Number(tk.progress) || 0, completedAt: tk.completedAt || null };
+}
+export const partsOf = (tk) => assigneeIds(tk).map((id) => partOf(tk, id));
+export const partDone = (part) => !!part && part.status === 'done';
+export const partOverdue = (tk, part) => !!part && !partDone(part) && !!tk.dueDate && tk.dueDate < today();
+export const partLate = (tk, part) => partDone(part) && !!tk.dueDate && !!part.completedAt && part.completedAt > tk.dueDate;
+// the task-level status/progress/completedAt follow from the parts
+export function rollUp(parts) {
+  const list = Object.values(parts);
+  if (!list.length) return {};
+  const all = (st) => list.every((x) => x.status === st);
+  const progress = Math.round(list.reduce((s, x) => s + (x.status === 'done' ? 100 : Number(x.progress) || 0), 0) / list.length);
+  if (all('done')) return { status: 'done', progress: 100, completedAt: list.map((x) => x.completedAt || '').sort().pop() || today() };
+  const status = all('todo') && progress === 0 ? 'todo' : list.every((x) => x.status === 'done' || x.status === 'review') ? 'review' : 'in_progress';
+  return { status, progress, completedAt: null };
+}
+// the changes for one person's part (pass status and/or progress); returns fields to save on the task
+export function partChanges(tk, memberId, ch) {
+  if (!Array.isArray(tk.assigneeIds)) return { ...ch }; // older single-assignee task: the part is the task
+  const parts = {};
+  assigneeIds(tk).forEach((id) => { const p = partOf(tk, id); parts[id] = { hours: p.hours, status: p.status, progress: p.progress, completedAt: p.completedAt }; });
+  parts[memberId] = { ...parts[memberId], ...ch };
+  return { parts: { [memberId]: parts[memberId] }, ...rollUp(parts) };
+}
+
+// take a person off a task (keeps everyone else's part)
+export function unassignChanges(tk, memberId) {
+  if (!Array.isArray(tk.assigneeIds)) return { assigneeId: null };
+  const rest = {};
+  assigneeIds(tk).filter((id) => id !== memberId).forEach((id) => { const p = partOf(tk, id); rest[id] = { hours: p.hours, status: p.status, progress: p.progress, completedAt: p.completedAt }; });
+  return { assigneeIds: Object.keys(rest), parts: { [memberId]: deleteField() }, ...(Object.keys(rest).length ? { estHours: Object.values(rest).reduce((a, x) => a + x.hours, 0), ...rollUp(rest) } : {}) };
+}
 
 // ------------------------------------------------------------------ task logic
 export const isDone = (tk) => tk.status === 'done';
@@ -318,14 +374,14 @@ export const isOverdue = (tk) => !isDone(tk) && !!tk.dueDate && tk.dueDate < tod
 export const finishedLate = (tk) => isDone(tk) && tk.dueDate && tk.completedAt && tk.completedAt > tk.dueDate;
 export const missedDeadline = (tk) => isOverdue(tk) || finishedLate(tk);
 export const daysLate = (tk) => (isOverdue(tk) ? diffDays(tk.dueDate, today()) : finishedLate(tk) ? diffDays(tk.dueDate, tk.completedAt) : 0);
-export function loggedHours(taskId) {
-  let h = 0; rows('timelogs').forEach((l) => { if (l.taskId === taskId) h += Number(l.hours) || 0; }); return h;
+export function loggedHours(taskId, memberId) {
+  let h = 0; rows('timelogs').forEach((l) => { if (l.taskId === taskId && (!memberId || l.memberId === memberId)) h += Number(l.hours) || 0; }); return h;
 }
 export function comments(taskId) {
   return rows('comments').filter((c) => c.taskId === taskId).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 export function projectProgress(pid) {
-  const ts = tasks().filter((x) => x.projectId === pid);
+  const ts = tasksOf(pid);
   if (!ts.length) return 0;
   return Math.round(ts.reduce((s, x) => s + (isDone(x) ? 100 : Number(x.progress) || 0), 0) / ts.length);
 }
@@ -339,8 +395,9 @@ export function offOn(memberId, day) {
 export function plannedHours(memberId, a, b) {
   let h = 0; const td = today();
   tasks().forEach((tk) => {
-    if (tk.assigneeId !== memberId || isDone(tk)) return;
-    const remain = (Number(tk.estHours) || 0) * (1 - (Number(tk.progress) || 0) / 100);
+    const part = partOf(tk, memberId);
+    if (!part || partDone(part)) return;
+    const remain = part.hours * (1 - part.progress / 100);
     if (remain <= 0) return;
     let s = tk.startDate || tk.dueDate || td, e = tk.dueDate || tk.startDate || td;
     if (s < td) s = td;            // what is left is done from today on

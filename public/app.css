@@ -372,3 +372,25 @@ table.tbl { border-collapse: collapse; width: 100%; }
 .filters input[type=checkbox] { min-width: 0; width: auto; }
 .grid > *, .proj-grid > *, .due-cols > *, .stat-strip > * { min-width: 0; }
 @media (max-width: 520px) { .proj-grid { grid-template-columns: minmax(0, 1fr); } .pcard .row { flex-wrap: wrap; } }
+
+/* ---- v2: several assignees, drafts, clickable dashboard */
+.av-stack { display: inline-flex; align-items: center; }
+.av-stack .avatar { margin-left: -6px; box-shadow: 0 0 0 2px var(--surface); }
+.av-stack .avatar:first-child { margin-left: 0; }
+.avatar.more { background: #e8eaee; color: var(--ink-2); font-size: 11px; }
+.ms { position: relative; }
+.ms-btn { width: 100%; text-align: left; min-height: 38px; padding: 6px 30px 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%236b7280'/%3E%3C/svg%3E") no-repeat right 10px center; cursor: pointer; font: inherit; white-space: normal; }
+.ms-pop { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.12); max-height: 260px; overflow: auto; padding: 6px; }
+.ms-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; }
+.ms-row:hover { background: #f6f7f9; }
+.ms-row label { flex: 1; display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 400; min-width: 0; }
+.ms-row input[type=checkbox] { width: auto; min-width: 0; min-height: 0; }
+.ms-row .ms-h { width: 70px; min-width: 0; min-height: 30px; padding: 2px 6px; }
+.tag.draft { background: #fff1c2; color: #7a5a00; }
+.kpi.click, .chip.click, .it.click { cursor: pointer; }
+.kpi.click:hover { border-color: #b9c2d0; }
+path.click, i.click { cursor: pointer; }
+path.click:hover, i.click:hover { opacity: .8; }
+.link { cursor: pointer; }
+.hbar-row .nm.link:hover, span.link:hover { text-decoration: underline; }
+[data-pst] { min-width: 120px; }

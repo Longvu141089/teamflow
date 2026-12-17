@@ -112,7 +112,7 @@ function render() {
   const r = route();
   const scrollY = window.scrollY;
   const pendingLeave = C.isManager() ? rows('timeoff').filter((x) => x.status === 'pending' && canReviewLeave(x)).length : 0;
-  const myOverdue = tasks().filter((x) => x.assigneeId === S.me.id && C.isOverdue(x)).length;
+  const myOverdue = tasks().filter((x) => C.partOverdue(x, C.partOf(x, S.me.id))).length;
   const reqCount = C.taskRequests().filter((x) => x.approval === 'pending' && C.canManageTask(x)).length;
   root.innerHTML = `
   <div class="app">
@@ -193,6 +193,103 @@ function sampleDataModal() {
   });
 }
 
+// =================================================================== assignees (several people per task, hours per person)
+const memberName = (id) => byId('members', id)?.name || '?';
+const assigneeNames = (tk) => C.assigneeIds(tk).map(memberName).join(', ');
+function avatarStack(tk, max = 3) {
+  const ids = C.assigneeIds(tk);
+  if (!ids.length) return avatar(null);
+  return `<span class="av-stack" title="${esc(assigneeNames(tk))}">${ids.slice(0, max).map((id) => avatar(byId('members', id))).join('')}${ids.length > max ? `<span class="avatar more">+${ids.length - max}</span>` : ''}</span>`;
+}
+function assigneeCell(tk) {
+  const ids = C.assigneeIds(tk);
+  if (ids.length <= 1) return `${person(ids[0] || null, false)} <span class="small">${esc(byId('members', ids[0])?.name.split(' ').slice(-1)[0] || '')}</span>`;
+  return avatarStack(tk, 4);
+}
+// tick list of people, each with the hours allocated to them. sel: [{id, hours}]
+function assigneePicker(people, sel = [], defHours = 8) {
+  const has = new Map(sel.map((x) => [x.id, x.hours]));
+  const list = [...people];
+  sel.forEach((x) => { if (!list.find((m) => m.id === x.id) && byId('members', x.id)) list.push(byId('members', x.id)); });
+  return `<div class="ms" data-ms><button type="button" class="ms-btn"></button><div class="ms-pop" hidden>
+    ${list.map((m) => `<div class="ms-row"><label><input type="checkbox" value="${esc(m.id)}" ${has.has(m.id) ? 'checked' : ''}> ${esc(m.name)}${m.role !== 'member' ? ` <span class="muted small">· ${esc(roleLabel(m.role))}</span>` : ''}</label>
+      <input type="number" class="ms-h" min="0" step="0.5" value="${esc(has.has(m.id) ? has.get(m.id) : defHours)}" ${has.has(m.id) ? '' : 'disabled'} aria-label="${esc(t('Hours'))}"><span class="small muted">h</span></div>`).join('') || `<div class="muted small">${esc(t('No one to assign.'))}</div>`}
+  </div></div>`;
+}
+// wires a picker inside el; returns a function that reads the ticked people [{id, hours}]
+function bindPicker(el, onChange) {
+  const box = $('[data-ms]', el);
+  if (!box) return () => [];
+  const btn = $('.ms-btn', box), pop = $('.ms-pop', box);
+  const read = () => $$('.ms-row', box).filter((r) => $('input[type=checkbox]', r).checked)
+    .map((r) => ({ id: $('input[type=checkbox]', r).value, hours: Math.max(0, Number($('.ms-h', r).value) || 0) }));
+  const sum = () => {
+    const v = read();
+    btn.textContent = v.length ? v.map((x) => `${memberName(x.id)} (${x.hours}h)`).join(', ') : t('Unassigned');
+    onChange?.(v);
+  };
+  btn.addEventListener('click', () => { pop.hidden = !pop.hidden; });
+  $$('.ms-row', box).forEach((r) => {
+    const cb = $('input[type=checkbox]', r), h = $('.ms-h', r);
+    cb.addEventListener('change', () => { h.disabled = !cb.checked; sum(); });
+    h.addEventListener('input', sum);
+  });
+  sum();
+  return read;
+}
+// the estimated-hours box follows the sum of allocations while anyone is ticked
+function syncEst(input, sel) {
+  if (!input) return;
+  if (sel.length) { input.value = sel.reduce((a, x) => a + x.hours, 0); input.disabled = true; } else input.disabled = false;
+}
+// fields to save when a manager changes who works on a task (keeps each person's progress)
+function assigneeFields(tk, sel) {
+  const ids = sel.map((x) => x.id);
+  const parts = {}, full = {};
+  sel.forEach((x) => {
+    const old = tk ? C.partOf(tk, x.id) : null;
+    full[x.id] = parts[x.id] = { hours: x.hours, status: old?.status || 'todo', progress: old?.progress || 0, completedAt: old?.completedAt || null };
+  });
+  if (tk && Array.isArray(tk.assigneeIds)) C.assigneeIds(tk).filter((id) => !ids.includes(id)).forEach((id) => { parts[id] = C.deleteField(); });
+  return { assigneeIds: ids, parts, assigneeId: null, ...(sel.length ? { estHours: sel.reduce((a, x) => a + x.hours, 0), ...C.rollUp(full) } : {}) };
+}
+// update one person's part; when it is your own part and it just became done, offer to log the time
+async function setPart(tk, memberId, ch) {
+  const before = C.partOf(tk, memberId);
+  try { await C.updateTask(tk.id, (fresh) => C.partChanges(fresh, memberId, ch)); } catch (e) { toast(errMsg(e), true); return; }
+  if (ch.status === 'done' && before && !C.partDone(before) && memberId === S.me.id && C.isApproved(tk)) doneLogModal(tk.id);
+}
+// move a task to a status from the board: your own part if you are on it, otherwise (manager) everyone's part
+async function setTaskStatus(tk, status) {
+  if (C.isAssigned(tk, S.me.id)) {
+    await setPart(tk, S.me.id, statusChanges(C.partOf(tk, S.me.id), status));
+    const after = byId('tasks', tk.id);
+    if (after && after.status !== status && C.assigneeIds(after).length > 1) toast(t('Your part is updated. The task moves when everyone has reached that step.'));
+    return;
+  }
+  // a manager moves everyone's part: parts already done keep their date; a finished task moved back reopens everyone
+  const move = (f) => {
+    const ids = C.assigneeIds(f);
+    if (!Array.isArray(f.assigneeIds) || !ids.length) return statusChanges(f, status);
+    const parts = {};
+    ids.forEach((id) => {
+      const pt = C.partOf(f, id);
+      const keep = C.partDone(pt) && (status === 'done' || !C.isDone(f));
+      parts[id] = { hours: pt.hours, status: pt.status, progress: pt.progress, completedAt: pt.completedAt, ...(keep ? {} : statusChanges(pt, status)) };
+    });
+    return { parts, ...C.rollUp(parts) };
+  };
+  try { await C.updateTask(tk.id, move); } catch (e) { toast(errMsg(e), true); }
+}
+function doneLogModal(taskId) {
+  const tk = byId('tasks', taskId), part = tk && C.partOf(tk, S.me.id);
+  if (!part) return;
+  const logged = C.loggedHours(taskId, S.me.id);
+  const left = Math.max(0, Math.round((part.hours - logged) * 4) / 4);
+  logTimeModal({ taskId, hours: left || '', title: t('Done! Log your time'),
+    intro: t('You finished your part. Allocated {a}h, already logged {l}h. Check the hours and save, or close if nothing is left to log.', { a: part.hours, l: logged }) });
+}
+
 // =================================================================== shared task list (phase/group list like a sheet)
 const LIST_HEAD = () => `<div class="trow head"><div>${esc(t('Name'))}</div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
 function taskRow(tk, { showProject = false } = {}) {
@@ -204,13 +301,13 @@ function taskRow(tk, { showProject = false } = {}) {
   return `<div class="trow task" data-task="${esc(tk.id)}">
     <div class="tname c-name">${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
     <div class="c-pri">${flag(tk.priority)}</div>
-    <div class="c-ass">${person(tk.assigneeId, false)} <span class="small">${esc(byId('members', tk.assigneeId)?.name.split(' ').slice(-1)[0] || '')}</span></div>
+    <div class="c-ass">${assigneeCell(tk)}</div>
     <div class="c-lead">${lead ? avatar(lead) : avatar(null)}</div>
     <div class="c-start">${esc(fmtDate(tk.startDate))}</div>
     <div class="c-due">${dueCell(tk)}</div>
     <div class="c-dur">${dur}</div>
     <div class="c-prog">${progress(C.isDone(tk) ? 100 : tk.progress)}</div>
-    <div class="c-eff">${effort(tk.effort, C.canManageTask(tk) && C.S.me.id !== tk.assigneeId, tk.id)}</div>
+    <div class="c-eff">${effort(tk.effort, C.canManageTask(tk) && !C.isAssigned(tk, C.S.me.id), tk.id)}</div>
     <div class="c-cmt"><span class="cmt">${commentIcon}${cs.length ? `<b>${cs.length}</b><span class="txt">${esc(last.body)}</span>` : ''}</span></div>
   </div>`;
 }
@@ -263,15 +360,27 @@ function refreshDrawer(force) {
   if (!tk || tk.del) { closeDrawer(); return; }
   const p = byId('projects', tk.projectId);
   const mgr = C.canManageTask(tk);
-  const canStatus = C.canUpdateTaskStatus(tk);
+  const ids = C.assigneeIds(tk);
+  const myPart = C.partOf(tk, S.me.id);
+  // the Status/Progress boxes at the top: your own part, or the task itself when nobody is on it
+  const mode = myPart && C.canUpdatePart(tk, S.me.id) ? 'mine' : !ids.length && mgr ? 'task' : 'view';
+  const cur = mode === 'mine' ? myPart : tk;
+  const canStatus = mode !== 'view';
   const phases = p?.phases || [];
   const logs = rows('timelogs').filter((l) => l.taskId === tk.id).sort((a, b) => b.date.localeCompare(a.date));
   const logged = logs.reduce((s, l) => s + Number(l.hours || 0), 0);
   const cs = C.comments(tk.id);
-  const canLog = C.isApproved(tk) && (tk.assigneeId === S.me.id || mgr);
+  const canLog = C.isApproved(tk) && (C.isAssigned(tk, S.me.id) || mgr);
   const scroll = $('#drawer .drawer-body')?.scrollTop || 0;
-  const people = C.assignable();
-  if (tk.assigneeId && !people.find((m) => m.id === tk.assigneeId)) people.push(byId('members', tk.assigneeId));
+  const people = C.assignable(tk.teamId);
+  const partRows = C.partsOf(tk).map((pt) => {
+    const edit = mgr || (pt.id === S.me.id && C.canUpdatePart(tk, pt.id));
+    const od = C.partOverdue(tk, pt), late = C.partLate(tk, pt);
+    return `<tr><td>${person(pt.id)}</td><td class="nowrap">${fmtHours(pt.hours)}</td><td class="nowrap muted">${fmtHours(C.loggedHours(tk.id, pt.id))}</td>
+      <td>${edit && C.isApproved(tk) ? `<select data-pst="${esc(pt.id)}" style="min-height:30px;padding:2px 6px">${options(STATUSES.map((x) => [x, statusLabel(x)]), pt.status)}</select>` : `${statusIcon(pt.status)} ${esc(statusLabel(pt.status))}`}</td>
+      <td style="min-width:90px">${progress(C.partDone(pt) ? 100 : pt.progress)}</td>
+      <td class="small nowrap ${od || late ? 'red' : ''}">${C.partDone(pt) ? esc(fmtDate(pt.completedAt)) : od ? '⚠ ' + esc(t('Overdue')) : ''}</td></tr>`;
+  }).join('');
   const html = `
     <div class="drawer-head">${statusIcon(tk.status)}<h2>${esc(tk.title)}</h2><button class="btn ghost icon" data-close aria-label="${esc(t('Close'))}">✕</button></div>
     <div class="drawer-body">
@@ -282,11 +391,13 @@ function refreshDrawer(force) {
         ${tk.createdBy === S.me.id && !mgr ? `<div style="margin-top:8px"><button class="btn sm" data-withdraw="${esc(tk.id)}">${esc(tk.approval === 'pending' ? t('Withdraw') : t('Dismiss'))}</button></div>` : ''}
       </div>` : ''}
       <div class="form-grid">
-        <label class="field">${esc(t('Status'))}<select id="dStatus" ${canStatus ? '' : 'disabled'}>${options(STATUSES.map((s) => [s, statusLabel(s)]), tk.status)}</select></label>
-        <label class="field"><span>${esc(t('Progress'))}: <b id="dProgV">${C.isDone(tk) ? 100 : tk.progress || 0}</b>%</span><input type="range" id="dProg" min="0" max="100" step="5" value="${C.isDone(tk) ? 100 : tk.progress || 0}" ${canStatus ? '' : 'disabled'}></label>
+        <label class="field">${esc(mode === 'mine' && ids.length > 1 ? t('My status') : t('Status'))}<select id="dStatus" ${canStatus ? '' : 'disabled'}>${options(STATUSES.map((s) => [s, statusLabel(s)]), cur.status)}</select></label>
+        <label class="field"><span>${esc(mode === 'mine' && ids.length > 1 ? t('My progress') : t('Progress'))}: <b id="dProgV">${cur.status === 'done' ? 100 : cur.progress || 0}</b>%</span><input type="range" id="dProg" min="0" max="100" step="5" value="${cur.status === 'done' ? 100 : cur.progress || 0}" ${canStatus ? '' : 'disabled'}></label>
+        ${ids.length ? `<div class="field full">${esc(t('Assignees'))} <span class="muted small">· ${esc(t('Task overall'))}: ${esc(statusLabel(tk.status))}, ${C.isDone(tk) ? 100 : tk.progress || 0}%</span>
+          <div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Person'))}</th><th>${esc(t('Allocated'))}</th><th>${esc(t('Logged'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Progress'))}</th><th></th></tr></thead><tbody>${partRows}</tbody></table></div></div>` : ''}
         ${mgr ? `
         <label class="field full">${esc(t('Title'))}<input type="text" id="dTitle" value="${esc(tk.title)}"></label>
-        <label class="field">${esc(t('Assignee'))}<select id="dAss">${options(people.map((m) => [m.id, m.name]), tk.assigneeId, { empty: t('Unassigned') })}</select></label>
+        <div class="field full">${esc(t('Assignees and hours'))}<div id="dAss">${assigneePicker(people, C.partsOf(tk).map((x) => ({ id: x.id, hours: x.hours })), 8)}</div></div>
         <label class="field">${esc(t('Lead'))}<select id="dLead">${options(activeMembers().map((m) => [m.id, m.name]), tk.leadId, { empty: '-' })}</select></label>
         <label class="field">${esc(t('Priority'))}<select id="dPri">${options(PRIORITIES.map((x) => [x, priorityLabel(x)]), tk.priority)}</select></label>
         <label class="field">${esc(t('Phase'))}<select id="dPhase">${options(phases.map((x) => [x.id, x.name]), tk.phaseId, { empty: '-' })}</select></label>
@@ -296,7 +407,7 @@ function refreshDrawer(force) {
         <label class="field">${esc(t('Effort rating'))}<span style="padding-top:6px">${effort(tk.effort, true, tk.id)}</span></label>
         <label class="field full">${esc(t('Description'))}<textarea id="dDesc">${esc(tk.description || '')}</textarea></label>
         ` : `
-        <div class="field">${esc(t('Assignee'))}<div>${person(tk.assigneeId)}</div></div>
+        ${ids.length ? '' : `<div class="field">${esc(t('Assignee'))}<div>${person(null)}</div></div>`}
         <div class="field">${esc(t('Lead'))}<div>${person(tk.leadId)}</div></div>
         <div class="field">${esc(t('Priority'))}<div>${flag(tk.priority)}</div></div>
         <div class="field">${esc(t('Dates'))}<div>${esc(fmtDate(tk.startDate))} → ${dueCell(tk)}</div></div>
@@ -322,30 +433,34 @@ function refreshDrawer(force) {
   $$('[data-close]', dr).forEach((b) => b.addEventListener('click', closeDrawer));
   $('.drawer-body', dr).scrollTop = scroll;
   const setStatus = async (changes) => { try { await C.save('tasks', tk.id, changes); } catch (e) { toast(errMsg(e), true); } };
-  $('#dStatus', dr).addEventListener('change', (e) => setStatus(statusChanges(tk, e.target.value)));
+  const apply = (ch) => (mode === 'mine' ? setPart(tk, S.me.id, ch) : setStatus(ch));
+  $('#dStatus', dr).addEventListener('change', (e) => apply(statusChanges(cur, e.target.value)));
+  $$('[data-pst]', dr).forEach((sel) => sel.addEventListener('change', () => setPart(tk, sel.dataset.pst, statusChanges(C.partOf(tk, sel.dataset.pst), sel.value))));
   $('#dProg', dr).addEventListener('input', (e) => { $('#dProgV', dr).textContent = e.target.value; });
   $('#dProg', dr).addEventListener('change', (e) => {
     const v = Number(e.target.value);
     const ch = { progress: v };
-    if (v === 100 && tk.status !== 'done') Object.assign(ch, statusChanges(tk, 'done'));
-    else if (v > 0 && tk.status === 'todo') ch.status = 'in_progress';
-    else if (v < 100 && tk.status === 'done') Object.assign(ch, statusChanges(tk, 'in_progress'), { progress: v });
-    setStatus(ch);
+    if (v === 100 && cur.status !== 'done') Object.assign(ch, statusChanges(cur, 'done'));
+    else if (v > 0 && cur.status === 'todo') ch.status = 'in_progress';
+    else if (v < 100 && cur.status === 'done') Object.assign(ch, statusChanges(cur, 'in_progress'), { progress: v });
+    apply(ch);
   });
   $$('[data-effort] span', dr).forEach((s) => s.addEventListener('click', () => { const v = Number(s.dataset.v); setStatus({ effort: tk.effort === v ? 0 : v }); }));
-  const fields = () => {
+  const readAss = mgr ? bindPicker($('#dAss', dr), (sel) => syncEst($('#dEst', dr), sel)) : () => [];
+  const fields = (fresh = tk) => {
     const ch = {
-      title: $('#dTitle', dr).value.trim() || tk.title, assigneeId: $('#dAss', dr).value || null, leadId: $('#dLead', dr).value || null,
+      title: $('#dTitle', dr).value.trim() || tk.title, leadId: $('#dLead', dr).value || null,
       priority: $('#dPri', dr).value, phaseId: $('#dPhase', dr).value || null, startDate: $('#dStart', dr).value || null,
       dueDate: $('#dDue', dr).value || null, estHours: Number($('#dEst', dr).value) || 0, description: $('#dDesc', dr).value,
     };
     if (ch.startDate && ch.dueDate && ch.dueDate < ch.startDate) { toast(t('Due date cannot be before start date.'), true); return null; }
+    const sel = readAss();
+    if (sel.length || C.assigneeIds(fresh).length) Object.assign(ch, assigneeFields(fresh, sel));
     return ch;
   };
   $('#dSave', dr)?.addEventListener('click', async () => {
-    const ch = fields();
-    if (!ch) return;
-    try { await C.save('tasks', tk.id, ch); toast(t('Saved.')); } catch (e) { toast(errMsg(e), true); }
+    if (!fields()) return; // shows what is wrong
+    try { await C.updateTask(tk.id, (fresh) => fields(fresh)); toast(t('Saved.')); } catch (e) { toast(errMsg(e), true); }
   });
   $('#dDel', dr)?.addEventListener('click', () => confirmBox(t('Delete this task?'), async () => { await C.remove('tasks', tk.id); closeDrawer(); }));
   $('#dLog', dr)?.addEventListener('click', () => logTimeModal({ taskId: tk.id }));
@@ -361,6 +476,7 @@ function refreshDrawer(force) {
   });
   $$('[data-delc]', dr).forEach((a) => a.addEventListener('click', () => C.remove('comments', a.dataset.delc).catch((e) => toast(errMsg(e), true))));
 }
+// tk may be a task or one person's part (both carry status/progress)
 function statusChanges(tk, status) {
   const ch = { status };
   if (status === 'done') { ch.completedAt = today(); ch.progress = 100; }
@@ -372,41 +488,52 @@ function statusChanges(tk, status) {
 // =================================================================== task create modal
 function newTaskModal({ projectId, phaseId, status } = {}) {
   // Leaders/Supervisors create tasks directly; anyone else proposes one for approval (assigned to themselves)
-  const managed = projects().filter((p) => C.canManageProject(p));
+  const managed = [...projects(), ...C.draftProjects()].filter((p) => C.canManageProject(p));
   const propose = !managed.length;
   const myProjects = propose ? projects().filter(C.canProposeTask) : managed;
   if (!myProjects.length) { toast(propose ? t('You can only propose tasks in projects of your own team.') : t('Create a project first.'), true); return; }
   const p0 = myProjects.find((p) => p.id === projectId) || myProjects[0];
-  const people = C.assignable();
+  let readAss = () => [];
   modal({
     title: propose ? t('Propose a task') : t('New task'),
     body: `${propose ? `<p class="small muted" style="margin-top:0">${esc(t('The task is assigned to you. It appears in lists after a Leader or Supervisor of your team approves it.'))}</p>` : ''}<div class="form-grid">
       <label class="field full">${esc(t('Title'))}<input type="text" name="title" required></label>
       <label class="field">${esc(t('Project'))}<select name="projectId" id="ntProj">${options(myProjects.map((p) => [p.id, p.name]), p0.id)}</select></label>
       <label class="field">${esc(t('Phase'))}<select name="phaseId" id="ntPhase"></select></label>
-      ${propose ? '' : `<label class="field">${esc(t('Assignee'))}<select name="assigneeId">${options(people.map((m) => [m.id, m.name]), '', { empty: t('Unassigned') })}</select></label>
+      ${propose ? '' : `<div class="field full">${esc(t('Assignees and hours'))}<div id="ntAss"></div></div>
       <label class="field">${esc(t('Lead'))}<select name="leadId">${options(activeMembers().map((m) => [m.id, m.name]), S.me.id, { empty: '-' })}</select></label>`}
       <label class="field">${esc(t('Priority'))}<select name="priority">${options(PRIORITIES.map((x) => [x, priorityLabel(x)]), 'normal')}</select></label>
-      <label class="field">${esc(t('Estimated hours'))}<input type="number" name="estHours" min="0" step="0.5" value="8"></label>
+      <label class="field">${esc(t('Estimated hours'))}<input type="number" name="estHours" id="ntEst" min="0" step="0.5" value="8"></label>
       <label class="field">${esc(t('Start date'))}<input type="date" name="startDate" value="${today()}"></label>
       <label class="field">${esc(t('Due date'))}<input type="date" name="dueDate" value="${addDays(today(), 7)}"></label>
       <label class="field full">${esc(t('Description'))}<textarea name="description"></textarea></label>
     </div>`,
     submit: propose ? t('Send for approval') : t('Create task'),
     onOpen: (f) => {
-      const fill = () => { const p = byId('projects', $('#ntProj', f).value); $('#ntPhase', f).innerHTML = options((p?.phases || []).map((x) => [x.id, x.name]), phaseId || p?.phases?.[0]?.id, { empty: '-' }); };
+      const fill = () => {
+        const p = byId('projects', $('#ntProj', f).value);
+        $('#ntPhase', f).innerHTML = options((p?.phases || []).map((x) => [x.id, x.name]), phaseId || p?.phases?.[0]?.id, { empty: '-' });
+        const box = $('#ntAss', f);
+        if (box) { box.innerHTML = assigneePicker(C.assignable(p?.teamId), [], 8); readAss = bindPicker(box, (sel) => syncEst($('#ntEst', f), sel)); }
+      };
       $('#ntProj', f).addEventListener('change', fill); fill();
     },
     onSubmit: async (fd) => {
       if (!fd.title.trim()) throw new Error(t('Title is required.'));
       if (fd.startDate && fd.dueDate && fd.dueDate < fd.startDate) throw new Error(t('Due date cannot be before start date.'));
       const p = byId('projects', fd.projectId);
+      const est = Number($('#ntEst').value) || 0;
+      const sel = propose ? [{ id: S.me.id, hours: est }] : readAss();
+      const st = propose ? 'todo' : (status || 'todo');
+      const parts = {};
+      sel.forEach((x) => { parts[x.id] = { hours: x.hours, status: 'todo', progress: 0, completedAt: null, ...(st !== 'todo' ? statusChanges({ status: 'todo', progress: 0 }, st) : {}) }; });
+      const top = sel.length ? C.rollUp(parts) : { status: st, progress: 0, completedAt: null, ...(st !== 'todo' ? statusChanges({ status: 'todo', progress: 0 }, st) : {}) };
       await C.save('tasks', null, {
         projectId: p.id, teamId: p.teamId || null, phaseId: fd.phaseId || null, title: fd.title.trim(), description: fd.description,
-        assigneeId: propose ? S.me.id : (fd.assigneeId || null), leadId: propose ? null : (fd.leadId || null), priority: fd.priority,
-        status: propose ? 'todo' : (status || 'todo'), approval: propose ? 'pending' : 'approved',
-        startDate: fd.startDate || null, dueDate: fd.dueDate || null, estHours: Number(fd.estHours) || 0, progress: 0, effort: 0,
-        completedAt: null, createdBy: S.me.id, createdAt: Date.now(),
+        assigneeIds: sel.map((x) => x.id), parts, assigneeId: null, leadId: propose ? null : (fd.leadId || null), priority: fd.priority,
+        approval: propose ? 'pending' : 'approved', ...top,
+        startDate: fd.startDate || null, dueDate: fd.dueDate || null, estHours: sel.length ? sel.reduce((a, x) => a + x.hours, 0) : est, effort: 0,
+        createdBy: S.me.id, createdAt: Date.now(),
       });
       toast(propose ? t('Sent for approval.') : t('Task created.'));
     },
@@ -414,22 +541,22 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
 }
 
 // =================================================================== log time modal
-function logTimeModal({ taskId, projectId, log, memberId } = {}) {
+function logTimeModal({ taskId, projectId, log, memberId, hours, title, intro } = {}) {
   const editing = !!log;
-  const mine = (tk) => tk.assigneeId === S.me.id || tk.leadId === S.me.id;
+  const mine = (tk) => C.isAssigned(tk, S.me.id) || tk.leadId === S.me.id;
   const taskList = tasks().filter((tk) => !C.isDone(tk) || tk.id === (log?.taskId || taskId)).filter((tk) => mine(tk) || C.canManageTask(tk));
   const projList = projects().filter((p) => C.canManageProject(p) || tasks().some((tk) => tk.projectId === p.id && mine(tk)));
   const tk0 = byId('tasks', log?.taskId || taskId);
   const p0 = tk0 ? tk0.projectId : (log?.projectId || projectId || projList[0]?.id);
   const people = C.isManager() ? activeMembers().filter((m) => C.canManageTeam(m.teamId) || m.id === S.me.id) : [S.me];
   modal({
-    title: editing ? t('Edit time entry') : t('Log time'),
-    body: `<div class="form-grid">
+    title: title || (editing ? t('Edit time entry') : t('Log time')),
+    body: `${intro ? `<p class="small muted" style="margin-top:0">${esc(intro)}</p>` : ''}<div class="form-grid">
       ${C.isManager() ? `<label class="field full">${esc(t('Person'))}<select name="memberId">${options(people.map((m) => [m.id, m.name]), log?.memberId || memberId || S.me.id)}</select></label>` : ''}
       <label class="field">${esc(t('Project'))}<select name="projectId" id="ltProj">${options(projList.map((p) => [p.id, p.name]), p0)}</select></label>
       <label class="field">${esc(t('Task'))}<select name="taskId" id="ltTask"></select></label>
       <label class="field">${esc(t('Date'))}<input type="date" name="date" value="${esc(log?.date || today())}" ${C.isManager() ? '' : `max="${today()}"`}></label>
-      <label class="field">${esc(t('Hours'))}<input type="number" name="hours" min="0.25" max="24" step="0.25" value="${esc(log?.hours || 1)}" required></label>
+      <label class="field">${esc(t('Hours'))}<input type="number" name="hours" min="0.25" max="24" step="0.25" value="${esc(log?.hours ?? hours ?? 1)}" required></label>
       <label class="field full">${esc(t('Note'))}<input type="text" name="note" value="${esc(log?.note || '')}" placeholder="${esc(t('What did you work on?'))}"></label>
     </div>`,
     submit: editing ? t('Save') : t('Log time'),
@@ -497,8 +624,9 @@ function rejectTask(id) {
 function viewHome(main) {
   const td = today(), wkEnd = C.endOfWeek(td), moEnd = C.endOfMonth(td);
   const scope = ui.homeScope || 'me';
-  const inScope = (tk) => scope === 'me' ? (tk.assigneeId === S.me.id || (C.isManager() && tk.leadId === S.me.id))
-    : scope === 'team' ? (C.canManageTask(tk) || byId('members', tk.assigneeId)?.teamId === C.myTeam()) : true;
+  const myOpen = (tk) => { const pt = C.partOf(tk, S.me.id); return !!pt && !C.partDone(pt); };
+  const inScope = (tk) => scope === 'me' ? (myOpen(tk) || (C.isManager() && tk.leadId === S.me.id))
+    : scope === 'team' ? (C.canManageTask(tk) || C.assigneeIds(tk).some((id) => byId('members', id)?.teamId === C.myTeam())) : true;
   const open = tasks().filter((x) => !C.isDone(x) && inScope(x)).sort(sortTasks);
   const overdue = open.filter((x) => x.dueDate && x.dueDate < td);
   const dueToday = open.filter((x) => x.dueDate === td);
@@ -511,7 +639,7 @@ function viewHome(main) {
   const item = (tk) => {
     const p = byId('projects', tk.projectId);
     return `<div class="due-item" data-task="${esc(tk.id)}">${statusIcon(tk.status)}<div class="body"><div class="t">${esc(tk.title)}</div>
-      <div class="s">${esc(p?.name || '')}${scope !== 'me' ? ' · ' + esc(byId('members', tk.assigneeId)?.name || t('Unassigned')) : ''}</div></div>
+      <div class="s">${esc(p?.name || '')}${scope !== 'me' ? ' · ' + esc(assigneeNames(tk) || t('Unassigned')) : ''}</div></div>
       <span class="d ${C.isOverdue(tk) ? 'red' : ''}">${esc(tk.dueDate === td ? t('today') : fmtDate(tk.dueDate))}</span></div>`;
   };
   const col = (title, list, red) => `<div class="card"><div class="card-head"><h2>${esc(title)}</h2><span class="count-badge ${red && list.length ? 'red' : ''}">${list.length}</span></div>
@@ -560,6 +688,7 @@ function viewProjects(main, r) {
   let list = projects().filter((p) => (st === 'open' ? p.status !== 'completed' : !st || p.status === st) && (!tm || p.teamId === tm) && (!q || p.name.toLowerCase().includes(q) || (p.code || '').toLowerCase().includes(q)));
   list.sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
   const canCreate = C.isLeader() || (C.isSup() && C.myTeam());
+  const drafts = C.draftProjects().filter((p) => !tm || p.teamId === tm);
   main.innerHTML = `
     <div class="page-head"><div class="grow"><h1>${esc(t('Projects'))}</h1><div class="subtitle">${esc(t('{n} projects', { n: list.length }))}</div></div>
       <div class="seg" id="pMode"><button data-m="cards" class="${mode === 'cards' ? 'on' : ''}">${esc(t('Cards'))}</button><button data-m="timeline" class="${mode === 'timeline' ? 'on' : ''}">${esc(t('Timeline'))}</button></div>
@@ -569,7 +698,9 @@ function viewProjects(main, r) {
       <select id="pStatus">${options([['open', t('All open')], ['', t('All statuses')], ...PROJECT_STATUSES.map((s) => [s, projectStatusLabel(s)])], st)}</select>
       <select id="pTeam">${options(teams().map((x) => [x.id, x.name]), tm, { empty: t('All teams') })}</select>
     </div>
+    ${drafts.length ? `<div class="card" style="margin-bottom:16px;border-style:dashed"><div class="card-head"><h2>📝 ${esc(t('Drafts'))}</h2><span class="count-badge">${drafts.length}</span><span class="grow"></span><span class="small muted">${esc(t('Only Leaders and Supervisors see drafts. Publish one when it is ready.'))}</span></div><div class="proj-grid">${drafts.map(projectCard).join('')}</div></div>` : ''}
     <div id="pBody"></div>`;
+  $$('.card [data-proj]', main).forEach((c) => c.addEventListener('click', () => { location.hash = `#/projects/${c.dataset.proj}`; }));
   const body = $('#pBody', main);
   if (mode === 'timeline') {
     renderGantt(body, [{ key: 'all', label: t('Projects'), color: '#111418', items: list.map((p) => ({ id: p.id, label: p.name, start: p.startDate, end: p.dueDate, progress: C.projectProgress(p.id), color: p.color, overdue: p.status !== 'completed' && p.dueDate && p.dueDate < today() })) }],
@@ -585,11 +716,11 @@ function viewProjects(main, r) {
   $('#newProj', main)?.addEventListener('click', () => projectModal());
 }
 function projectCard(p) {
-  const ts = tasks().filter((x) => x.projectId === p.id);
+  const ts = C.tasksOf(p.id);
   const done = ts.filter(C.isDone).length, od = ts.filter(C.isOverdue).length;
   const late = p.status !== 'completed' && p.dueDate && p.dueDate < today();
   return `<div class="pcard" style="--c:${esc(p.color)}" data-proj="${esc(p.id)}">
-    <div class="row"><span class="nm">${esc(p.name)}</span><span class="grow"></span>${projectStatusTag(p.status)}</div>
+    <div class="row"><span class="nm">${esc(p.name)}</span><span class="grow"></span>${p.draft ? `<span class="tag draft">${esc(t('Draft'))}</span>` : projectStatusTag(p.status)}</div>
     <div class="row small">${p.code ? `<span class="chip">${esc(p.code)}</span>` : ''}${teamTag(p.teamId)}<span class="grow"></span>${person(p.ownerId)}</div>
     <dl class="kv"><dt>${esc(t('Dates'))}</dt><dd>${esc(fmtDate(p.startDate, true))} → <span class="${late ? 'red' : ''}">${esc(fmtDate(p.dueDate, true))}</span></dd>
       <dt>${esc(t('Deadline'))}</dt><dd class="${late ? 'red' : ''}">${p.status === 'completed' ? esc(t('Completed')) : esc(relDue(p.dueDate))}</dd>
@@ -624,7 +755,7 @@ function projectModal(p) {
         if (data.teamId !== p.teamId) { // move tasks along with the project
           const b = C.batch();
           b.set('projects', p.id, data);
-          tasks().filter((x) => x.projectId === p.id).forEach((x) => b.set('tasks', x.id, { teamId: data.teamId }));
+          rows('tasks').filter((x) => x.projectId === p.id).forEach((x) => b.set('tasks', x.id, { teamId: data.teamId }));
           await b.commit();
         } else await C.save('projects', p.id, data);
       } else {
@@ -638,9 +769,9 @@ function projectModal(p) {
 
 function viewProject(main, id, tab) {
   const p = byId('projects', id);
-  if (!p || p.del) { main.innerHTML = `<div class="card empty">${esc(t('Project not found.'))} <a href="#/projects">${esc(t('Back to projects'))}</a></div>`; return; }
+  if (!p || p.del || (p.draft && !C.canManageProject(p))) { main.innerHTML = `<div class="card empty">${esc(t('Project not found.'))} <a href="#/projects">${esc(t('Back to projects'))}</a></div>`; return; }
   const mgr = C.canManageProject(p);
-  const ts = tasks().filter((x) => x.projectId === p.id);
+  const ts = C.tasksOf(p.id);
   const hours = rows('timelogs').filter((l) => l.projectId === p.id).reduce((s, l) => s + Number(l.hours || 0), 0);
   const late = p.status !== 'completed' && p.dueDate && p.dueDate < today();
   const tabs = [['list', t('List')], ['board', t('Board')], ['timeline', t('Timeline')], ['notes', t('Notes')], ['time', t('Time')]];
@@ -648,8 +779,9 @@ function viewProject(main, id, tab) {
     <div class="page-head"><a href="#/projects" class="btn ghost icon" aria-label="${esc(t('Back'))}">←</a>
       <div class="grow"><h1><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${esc(p.color)};margin-right:8px"></span>${esc(p.name)} ${projectStatusTag(p.status)}</h1>
       <div class="subtitle">${teamTag(p.teamId)} · ${esc(t('Owner'))}: ${esc(byId('members', p.ownerId)?.name || '-')} · ${esc(fmtDate(p.startDate, true))} → <span class="${late ? 'red' : ''}">${esc(fmtDate(p.dueDate, true))} (${p.status === 'completed' ? esc(t('Completed')) : esc(relDue(p.dueDate))})</span></div></div>
-      ${mgr ? `<button class="btn" id="editProj">${esc(t('Edit'))}</button><button class="btn primary" id="addTask">+ ${esc(t('Add task'))}</button>` : C.canProposeTask(p) ? `<button class="btn primary" id="addTask">+ ${esc(t('Propose a task'))}</button>` : ''}
+      ${mgr ? `<button class="btn" id="editProj">${esc(t('Edit'))}</button><button class="btn" id="cloneProj" title="${esc(t('Copy this project, its phases and tasks into a new draft one month later'))}">⧉ ${esc(t('Clone'))}</button><button class="btn primary" id="addTask">+ ${esc(t('Add task'))}</button>` : C.canProposeTask(p) ? `<button class="btn primary" id="addTask">+ ${esc(t('Propose a task'))}</button>` : ''}
     </div>
+    ${p.draft ? `<div class="card" style="margin-bottom:16px;background:#fff8e6;border-color:#f2d58a;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="tag draft">${esc(t('Draft'))}</span><span class="grow small">${esc(t('Only Leaders and Supervisors see this draft. Check names, dates and assignees, then publish it for the team.'))}</span><button class="btn primary" id="pubProj">${esc(t('Publish'))}</button></div>` : ''}
     <div class="stat-strip">
       <div class="kpi"><span class="lbl">${esc(t('Progress'))}</span><span class="val">${C.projectProgress(p.id)}%</span></div>
       <div class="kpi"><span class="lbl">${esc(t('Tasks'))}</span><span class="val">${ts.length}</span></div>
@@ -661,6 +793,8 @@ function viewProject(main, id, tab) {
     <div class="tabs">${tabs.map(([k, l]) => `<a href="#/projects/${esc(p.id)}/${k}" class="${tab === k ? 'on' : ''}">${esc(l)}</a>`).join('')}</div>
     <div id="pTab"></div>`;
   $('#editProj', main)?.addEventListener('click', () => projectModal(p));
+  $('#cloneProj', main)?.addEventListener('click', () => cloneProjectModal(p));
+  $('#pubProj', main)?.addEventListener('click', () => confirmBox(t('Publish this project? Everyone in the team will see it and its tasks.'), async () => { await C.save('projects', p.id, { draft: false, publishedAt: Date.now(), publishedBy: S.me.id }); toast(t('Project published.')); }, t('Publish')));
   $('#addTask', main)?.addEventListener('click', () => newTaskModal({ projectId: p.id }));
   const el = $('#pTab', main);
   const phases = p.phases || [];
@@ -702,6 +836,43 @@ function viewProject(main, id, tab) {
   $('#addPhase', el)?.addEventListener('click', () => phaseModal(p));
   $$('[data-editphase]', el).forEach((b) => b.addEventListener('click', () => phaseModal(p, phases.find((x) => x.id === b.dataset.editphase))));
 }
+// copy a project with its phases and tasks into a new draft, all dates one month later
+function cloneProjectModal(p) {
+  const src = C.tasksOf(p.id);
+  modal({
+    title: t('Clone project'),
+    body: `<p class="small muted" style="margin-top:0">${esc(t('A new draft is created with the same phases, tasks, assignees and hours. All dates move one month later, and status and progress start from zero. Only Leaders and Supervisors see it until you publish it.'))}</p>
+      <div class="form-grid"><label class="field full">${esc(t('Project name'))}<input type="text" name="name" value="${esc(p.name + ' ' + t('(copy)'))}" required></label>
+      <div class="field full small muted">${esc(t('{n} tasks will be copied.', { n: src.length }))}</div></div>`,
+    submit: t('Create draft'),
+    onSubmit: async (fd) => {
+      if (!fd.name.trim()) throw new Error(t('Project name is required.'));
+      const m1 = (d) => (d ? C.addMonths(d, 1) : null);
+      const pid = C.newId('projects');
+      let b = C.batch(), n = 0;
+      b.set('projects', pid, {
+        name: fd.name.trim(), code: p.code || '', status: 'planning', teamId: p.teamId || null, ownerId: p.ownerId || S.me.id,
+        startDate: m1(p.startDate), dueDate: m1(p.dueDate), color: p.color, notes: p.notes || '', phases: p.phases || [],
+        draft: true, clonedFrom: p.id, createdAt: Date.now(), createdBy: S.me.id,
+      });
+      for (const x of src) {
+        if (++n % 400 === 0) { await b.commit(); b = C.batch(); }
+        const parts = {};
+        const stillHere = (id) => { const m = byId('members', id); return !!m && !m.del && m.active !== false; };
+        C.partsOf(x).filter((pt) => stillHere(pt.id)).forEach((pt) => { parts[pt.id] = { hours: pt.hours, status: 'todo', progress: 0, completedAt: null }; });
+        b.set('tasks', null, {
+          projectId: pid, teamId: p.teamId || null, phaseId: x.phaseId || null, title: x.title, description: x.description || '',
+          assigneeIds: Object.keys(parts), parts, assigneeId: null, leadId: x.leadId || null, priority: x.priority || 'normal',
+          status: 'todo', progress: 0, completedAt: null, approval: 'approved', effort: 0,
+          startDate: m1(x.startDate), dueDate: m1(x.dueDate), estHours: Number(x.estHours) || 0, createdBy: S.me.id, createdAt: Date.now(),
+        });
+      }
+      await b.commit();
+      toast(t('Draft created.'));
+      location.hash = `#/projects/${pid}`;
+    },
+  });
+}
 function phaseModal(p, ph) {
   const phases = [...(p.phases || [])];
   modal({
@@ -723,15 +894,17 @@ function phaseModal(p, ph) {
 }
 
 // ---------- Kanban
+// on the board, an assignee moves their own part, so compare with that
+const myStatus = (tk) => (C.isAssigned(tk, S.me.id) ? C.partOf(tk, S.me.id).status : tk.status);
 function renderBoard(el, ts, { projectId } = {}) {
   el.innerHTML = `<div class="kanban">${STATUSES.map((s) => {
     const list = ts.filter((x) => x.status === s).sort(sortTasks);
     return `<div class="kcol" data-col="${s}"><div class="kcol-head"><span class="dot" style="background:${STATUS_COLOR[s]}"></span>${esc(statusLabel(s))}<span class="n">${list.length}</span></div>
-      ${list.map((tk) => `<div class="kcard ${C.isOverdue(tk) ? 'overdue' : ''}" data-task="${esc(tk.id)}" draggable="${C.canUpdateTaskStatus(tk)}">
+      ${list.map((tk) => `<div class="kcard ${C.isOverdue(tk) ? 'overdue' : ''}" data-task="${esc(tk.id)}" draggable="${C.canUpdateTaskStatus(tk) && C.isApproved(tk)}">
         <div class="ttl">${esc(tk.title)}</div>
-        <div class="meta">${flag(tk.priority)}<span class="sp"></span><span class="${C.isOverdue(tk) ? 'red' : ''}">📅 ${esc(fmtDate(tk.dueDate) || '-')}</span>${avatar(byId('members', tk.assigneeId))}</div>
+        <div class="meta">${flag(tk.priority)}<span class="sp"></span><span class="${C.isOverdue(tk) ? 'red' : ''}">📅 ${esc(fmtDate(tk.dueDate) || '-')}</span>${avatarStack(tk)}</div>
         ${s !== 'todo' ? progress(s === 'done' ? 100 : tk.progress) : ''}
-        ${C.canUpdateTaskStatus(tk) ? `<select class="kmove small" data-move="${esc(tk.id)}" aria-label="${esc(t('Move to'))}" style="min-height:28px;padding:2px 6px">${options(STATUSES.map((x) => [x, '→ ' + statusLabel(x)]), s)}</select>` : ''}
+        ${C.canUpdateTaskStatus(tk) ? `<select class="kmove small" data-move="${esc(tk.id)}" aria-label="${esc(t('Move to'))}" style="min-height:28px;padding:2px 6px">${options(STATUSES.map((x) => [x, '→ ' + statusLabel(x)]), myStatus(tk))}</select>` : ''}
       </div>`).join('')}
       ${projectId && C.canManageProject(byId('projects', projectId)) ? `<button class="btn ghost sm" data-addin="${s}">+ ${esc(t('Add task'))}</button>` : ''}
     </div>`;
@@ -748,12 +921,11 @@ function renderBoard(el, ts, { projectId } = {}) {
     col.addEventListener('drop', async (e) => {
       e.preventDefault(); col.classList.remove('drop');
       const tk = byId('tasks', dragId); dragId = null;
-      if (tk && tk.status !== col.dataset.col) { try { await C.save('tasks', tk.id, statusChanges(tk, col.dataset.col)); } catch (er) { toast(errMsg(er), true); } }
+      if (tk && myStatus(tk) !== col.dataset.col) await setTaskStatus(tk, col.dataset.col);
     });
   });
   $$('[data-move]', el).forEach((s) => s.addEventListener('change', async () => {
-    const tk = byId('tasks', s.dataset.move);
-    try { await C.save('tasks', tk.id, statusChanges(tk, s.value)); } catch (er) { toast(errMsg(er), true); }
+    await setTaskStatus(byId('tasks', s.dataset.move), s.value);
   }));
   $$('[data-addin]', el).forEach((b) => b.addEventListener('click', () => newTaskModal({ projectId, status: b.dataset.addin })));
 }
@@ -761,7 +933,7 @@ function renderBoard(el, ts, { projectId } = {}) {
 // ---------- Gantt
 function taskBar(tk) {
   const ph = byId('projects', tk.projectId)?.phases?.find((x) => x.id === tk.phaseId);
-  return { id: tk.id, label: tk.title, start: tk.startDate || tk.dueDate, end: tk.dueDate || tk.startDate, progress: C.isDone(tk) ? 100 : tk.progress, color: ph?.color || '#6a4ce2', overdue: C.isOverdue(tk), who: byId('members', tk.assigneeId)?.name };
+  return { id: tk.id, label: tk.title, start: tk.startDate || tk.dueDate, end: tk.dueDate || tk.startDate, progress: C.isDone(tk) ? 100 : tk.progress, color: ph?.color || '#6a4ce2', overdue: C.isOverdue(tk), who: assigneeNames(tk) };
 }
 function renderGantt(el, groups, onClick) {
   const all = groups.flatMap((g) => g.items).filter((x) => x.start || x.end);
@@ -813,10 +985,11 @@ function viewTasks(main) {
   const f = ui.tf || (ui.tf = { who: C.isManager() ? (C.isSup() ? 'team' : '') : 'me', status: 'open', due: '', project: '', priority: '', group: 'project', q: '', view: 'list' });
   const td = today();
   let list = tasks().filter((tk) => {
-    if (f.who === 'me' && tk.assigneeId !== S.me.id) return false;
-    if (f.who === 'team' && !(tk.teamId === C.myTeam() || byId('members', tk.assigneeId)?.teamId === C.myTeam())) return false;
-    if (f.who === 'none' && tk.assigneeId) return false;
-    if (f.who && !['me', 'team', 'none'].includes(f.who) && tk.assigneeId !== f.who) return false;
+    const ids = C.assigneeIds(tk);
+    if (f.who === 'me' && !ids.includes(S.me.id)) return false;
+    if (f.who === 'team' && !(tk.teamId === C.myTeam() || ids.some((id) => byId('members', id)?.teamId === C.myTeam()))) return false;
+    if (f.who === 'none' && ids.length) return false;
+    if (f.who && !['me', 'team', 'none'].includes(f.who) && !ids.includes(f.who)) return false;
     if (f.status === 'open' && C.isDone(tk)) return false;
     if (f.status && f.status !== 'open' && tk.status !== f.status) return false;
     if (f.project && tk.projectId !== f.project) return false;
@@ -852,8 +1025,8 @@ function viewTasks(main) {
     if (f.group === 'status') groups = STATUSES.map((s) => ({ key: 'st' + s, label: statusLabel(s), color: STATUS_COLOR[s], items: list.filter((x) => x.status === s) }));
     else if (f.group === 'priority') groups = PRIORITIES.map((s) => ({ key: 'pr' + s, label: priorityLabel(s), color: U.PRIORITY_COLOR[s], items: list.filter((x) => x.priority === s) }));
     else if (f.group === 'assignee') {
-      const ids = [...new Set(list.map((x) => x.assigneeId || ''))];
-      groups = ids.map((id) => ({ key: 'as' + id, label: byId('members', id)?.name || t('Unassigned'), color: byId('teams', byId('members', id)?.teamId)?.color || '#6b7280', items: list.filter((x) => (x.assigneeId || '') === id) }))
+      const ids = [...new Set(list.flatMap((x) => (C.assigneeIds(x).length ? C.assigneeIds(x) : [''])))];
+      groups = ids.map((id) => ({ key: 'as' + id, label: byId('members', id)?.name || t('Unassigned'), color: byId('teams', byId('members', id)?.teamId)?.color || '#6b7280', items: list.filter((x) => (id ? C.isAssigned(x, id) : !C.assigneeIds(x).length)) }))
         .sort((a, b) => a.label.localeCompare(b.label));
     } else {
       const ids = [...new Set(list.map((x) => x.projectId))];
@@ -938,7 +1111,7 @@ function wfDirectory(el, act) {
       <label class="check"><input type="checkbox" data-f="inactive" ${f.inactive ? 'checked' : ''}> ${esc(t('Show inactive'))}</label></div>
     <div class="card" style="padding:0"><div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Name'))}</th><th>${esc(t('Role'))}</th><th>${esc(t('Team'))}</th><th>${esc(t('Skills'))}</th><th class="right">${esc(t('Hours/week'))}</th><th>${esc(t('Open tasks'))}</th><th>${esc(t('Login ID'))}</th><th></th></tr></thead><tbody>
     ${list.map((m) => {
-    const open = tasks().filter((x) => x.assigneeId === m.id && !C.isDone(x));
+    const open = tasks().filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); });
     return `<tr><td><span class="person">${avatar(m)}<span><b>${esc(m.name)}</b>${m.active === false ? ` <span class="chip">${esc(t('inactive'))}</span>` : ''}<br><span class="small muted">${esc(m.title || '')}</span></span></span></td>
       <td>${roleTag(m.role)}</td><td>${teamTag(m.teamId)}</td>
       <td style="max-width:260px">${(m.skills || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => `<span class="chip">${esc(s)}</span>`).join('')}</td>
@@ -984,7 +1157,7 @@ function memberModal(m) {
       $('#react', f)?.addEventListener('click', async () => { await C.updateMember(m, { active: true }); U.closeModal(); });
       $('#delm', f)?.addEventListener('click', () => confirmBox(t('Remove {name}? Their sign-in is switched off and they disappear from lists. Past time logs stay.', { name: m.name }), async () => {
         await C.updateMember(m, { active: false, del: true });
-        const b = C.batch(); tasks().filter((x) => x.assigneeId === m.id && !C.isDone(x)).forEach((x) => b.set('tasks', x.id, { assigneeId: null })); await b.commit();
+        const b = C.batch(); rows('tasks').filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); }).forEach((x) => b.set('tasks', x.id, C.unassignChanges(x, m.id))); await b.commit();
       }, t('Remove')));
     },
     onSubmit: async (fd) => {
@@ -1056,7 +1229,7 @@ function wfCapacity(el) {
     const planned = C.plannedHours(m.id, wk, wkEnd);
     const logged = rows('timelogs').filter((l) => l.memberId === m.id && l.date >= wk && l.date <= wkEnd).reduce((s, l) => s + Number(l.hours || 0), 0);
     const util = avail ? planned / avail : planned > 0 ? 9 : 0;
-    const open = tasks().filter((x) => x.assigneeId === m.id && !C.isDone(x)).length;
+    const open = tasks().filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); }).length;
     return { m, offDays, avail, planned, logged, util, open };
   }).sort((a, b) => b.util - a.util);
   const over = data.filter((d) => d.util > 1).length, idle = data.filter((d) => d.open === 0).length;
@@ -1197,6 +1370,17 @@ const DASH_CATS = [
   ['todo', 'Not started', '#a2a8b3'],
   ['overdue', 'Overdue', '#d92d2e'],
 ];
+// one person's share of a task, for the per-person chart
+function partCat(tk, pt) {
+  if (C.partDone(pt)) return C.partLate(tk, pt) ? 'late' : 'ontime';
+  if (C.partOverdue(tk, pt)) return 'overdue';
+  return pt.status === 'todo' ? 'todo' : 'progress';
+}
+// who missed the deadline on a task (people whose own part is late or still open past due)
+function missedPeople(tk) {
+  const ps = C.partsOf(tk).filter((pt) => C.partOverdue(tk, pt) || C.partLate(tk, pt));
+  return (ps.length ? ps : C.partsOf(tk)).map((pt) => pt.id);
+}
 function dashCat(tk) {
   if (C.isDone(tk)) return C.finishedLate(tk) ? 'late' : 'ontime';
   if (C.isOverdue(tk)) return 'overdue';
@@ -1218,22 +1402,22 @@ function viewDashboard(main) {
   const team = ui.dTeam ?? (C.isSup() ? C.myTeam() || '' : '');
   const proj = ui.dProj || '';
   const [from, to, label] = periodRange(kind, anchor);
-  const inTeam = (tk) => !team || tk.teamId === team || byId('members', tk.assigneeId)?.teamId === team;
+  const inTeam = (tk) => !team || tk.teamId === team || C.assigneeIds(tk).some((id) => byId('members', id)?.teamId === team);
   const scoped = tasks().filter((tk) => tk.dueDate && tk.dueDate >= from && tk.dueDate <= to && inTeam(tk) && (!proj || tk.projectId === proj));
   const counts = Object.fromEntries(DASH_CATS.map(([k]) => [k, 0]));
   scoped.forEach((tk) => { counts[dashCat(tk)]++; });
   const missed = scoped.filter(C.missedDeadline).sort((a, b) => C.daysLate(b) - C.daysLate(a));
-  const unassignedTasks = scoped.filter((tk) => !tk.assigneeId && !C.isDone(tk));
+  const unassignedTasks = scoped.filter((tk) => !C.assigneeIds(tk).length && !C.isDone(tk));
   const people = activeMembers().filter((m) => m.role !== 'leader' && (!team || m.teamId === team));
-  const idlePeople = people.filter((m) => !tasks().some((tk) => tk.assigneeId === m.id && !C.isDone(tk)));
-  const noPeriodWork = people.filter((m) => !scoped.some((tk) => tk.assigneeId === m.id));
+  const idlePeople = people.filter((m) => !tasks().some((tk) => { const pt = C.partOf(tk, m.id); return pt && !C.partDone(pt); }));
+  const noPeriodWork = people.filter((m) => !scoped.some((tk) => C.isAssigned(tk, m.id)));
   const done = counts.ontime + counts.late;
   const onTimeRate = done ? Math.round((counts.ontime / done) * 100) : null;
   const hours = rows('timelogs').filter((l) => l.date >= from && l.date <= to && (!team || l.teamId === team) && (!proj || l.projectId === proj)).reduce((s, l) => s + Number(l.hours || 0), 0);
   // per person
   const perPerson = people.map((m) => {
     const c = Object.fromEntries(DASH_CATS.map(([k]) => [k, 0]));
-    scoped.filter((tk) => tk.assigneeId === m.id).forEach((tk) => c[dashCat(tk)]++);
+    scoped.forEach((tk) => { const pt = C.partOf(tk, m.id); if (pt) c[partCat(tk, pt)]++; });
     return { m, c, total: Object.values(c).reduce((a, b) => a + b, 0) };
   }).filter((x) => x.total).sort((a, b) => b.total - a.total);
   const maxP = Math.max(1, ...perPerson.map((x) => x.total));
@@ -1245,7 +1429,7 @@ function viewDashboard(main) {
     return { p: byId('projects', id), c, total: Object.values(c).reduce((a, b) => a + b, 0) };
   }).sort((a, b) => b.total - a.total);
   const maxJ = Math.max(1, ...perProj.map((x) => x.total));
-  const stackBar = (c, total, max, name) => `<div class="stack" style="width:${(total / max) * 100}%">${DASH_CATS.filter(([k]) => c[k]).map(([k, l, col]) => `<i style="flex:${c[k]};background:${col}" data-tip="${esc(`<b>${esc(name)}</b><br>${esc(t(l))}: ${c[k]}`)}"></i>`).join('')}</div>`;
+  const stackBar = (c, total, max, name, key) => `<div class="stack" style="width:${(total / max) * 100}%">${DASH_CATS.filter(([k]) => c[k]).map(([k, l, col]) => `<i class="click" data-seg="${esc(key + '|' + k)}" style="flex:${c[k]};background:${col}" data-tip="${esc(`<b>${esc(name)}</b><br>${esc(t(l))}: ${c[k]}`)}"></i>`).join('')}</div>`;
   const legend = `<div class="legend">${DASH_CATS.map(([k, l, col]) => `<span><span class="sw" style="background:${col}"></span>${esc(t(l))}</span>`).join('')}</div>`;
 
   main.innerHTML = `
@@ -1257,34 +1441,35 @@ function viewDashboard(main) {
       <select id="dProj">${options(projects().map((p) => [p.id, p.name]), proj, { empty: t('All projects') })}</select>
     </div>
     <div class="stat-strip">
-      <div class="kpi"><span class="lbl">${esc(t('Tasks due in period'))}</span><span class="val">${scoped.length}</span></div>
-      <div class="kpi"><span class="lbl"><span class="sw" style="background:#257de0"></span>${esc(t('In progress'))}</span><span class="val">${counts.progress}</span><span class="sub">${counts.todo} ${esc(t('not started'))}</span></div>
-      <div class="kpi"><span class="lbl"><span class="sw" style="background:#0a8a2a"></span>${esc(t('Completed'))}</span><span class="val">${done}</span><span class="sub">${onTimeRate === null ? '-' : esc(t('{n}% on time', { n: onTimeRate }))}</span></div>
-      <div class="kpi ${missed.length ? 'alert' : ''}"><span class="lbl">⚠ ${esc(t('Missed deadline'))}</span><span class="val">${missed.length}</span><span class="sub">${counts.overdue} ${esc(t('still open'))} · ${counts.late} ${esc(t('finished late'))}</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('Unassigned tasks'))}</span><span class="val">${unassignedTasks.length}</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('People with no open tasks'))}</span><span class="val">${idlePeople.length}</span><span class="sub">${esc(t('of {n}', { n: people.length }))}</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('Hours logged'))}</span><span class="val">${fmtHours(hours)}</span></div>
+      <div class="kpi click" data-kpi="all"><span class="lbl">${esc(t('Tasks due in period'))}</span><span class="val">${scoped.length}</span></div>
+      <div class="kpi click" data-kpi="open"><span class="lbl"><span class="sw" style="background:#257de0"></span>${esc(t('In progress'))}</span><span class="val">${counts.progress}</span><span class="sub">${counts.todo} ${esc(t('not started'))}</span></div>
+      <div class="kpi click" data-kpi="done"><span class="lbl"><span class="sw" style="background:#0a8a2a"></span>${esc(t('Completed'))}</span><span class="val">${done}</span><span class="sub">${onTimeRate === null ? '-' : esc(t('{n}% on time', { n: onTimeRate }))}</span></div>
+      <div class="kpi click ${missed.length ? 'alert' : ''}" data-kpi="missed"><span class="lbl">⚠ ${esc(t('Missed deadline'))}</span><span class="val">${missed.length}</span><span class="sub">${counts.overdue} ${esc(t('still open'))} · ${counts.late} ${esc(t('finished late'))}</span></div>
+      <div class="kpi click" data-kpi="unassigned"><span class="lbl">${esc(t('Unassigned tasks'))}</span><span class="val">${unassignedTasks.length}</span></div>
+      <div class="kpi click" data-kpi="idle"><span class="lbl">${esc(t('People with no open tasks'))}</span><span class="val">${idlePeople.length}</span><span class="sub">${esc(t('of {n}', { n: people.length }))}</span></div>
+      <div class="kpi click" data-kpi="hours"><span class="lbl">${esc(t('Hours logged'))}</span><span class="val">${fmtHours(hours)}</span></div>
     </div>
+    <div class="small muted" style="margin:-6px 0 12px">💡 ${esc(t('Click a card, a chart segment, a person or a project to see the details.'))}</div>
     <div class="grid g2">
       <div class="card"><div class="card-head"><h2>${esc(t('Task status'))}</h2></div>${donut(counts, scoped.length)}</div>
       <div class="card"><div class="card-head"><h2>${esc(t('Who is unassigned'))}</h2></div>
         <h3 class="small muted" style="margin-bottom:4px">${esc(t('People with no open tasks right now'))} (${idlePeople.length})</h3>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">${idlePeople.map((m) => `<span class="chip" style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 3px">${avatar(m)}${esc(m.name)}</span>`).join('') || `<span class="muted small">${esc(t('Everyone has work.'))}</span>`}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">${idlePeople.map((m) => `<span class="chip click" data-member="${esc(m.id)}" style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 3px">${avatar(m)}${esc(m.name)}</span>`).join('') || `<span class="muted small">${esc(t('Everyone has work.'))}</span>`}</div>
         <h3 class="small muted" style="margin-bottom:4px">${esc(t('People with no task due in this period'))} (${noPeriodWork.length})</h3>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">${noPeriodWork.map((m) => `<span class="chip">${esc(m.name)}</span>`).join('') || `<span class="muted small">-</span>`}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">${noPeriodWork.map((m) => `<span class="chip click" data-member="${esc(m.id)}">${esc(m.name)}</span>`).join('') || `<span class="muted small">-</span>`}</div>
         <h3 class="small muted" style="margin-bottom:4px">${esc(t('Tasks without an assignee'))} (${unassignedTasks.length})</h3>
         <div class="due-list">${unassignedTasks.slice(0, 8).map((tk) => `<div class="due-item" data-task="${esc(tk.id)}">${statusIcon(tk.status)}<div class="body"><div class="t">${esc(tk.title)}</div><div class="s">${esc(byId('projects', tk.projectId)?.name || '')}</div></div><span class="d ${C.isOverdue(tk) ? 'red' : ''}">${esc(fmtDate(tk.dueDate))}</span></div>`).join('') || `<span class="muted small">-</span>`}</div>
       </div>
     </div>
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><div class="card-head"><h2>${esc(t('Tasks by person'))}</h2></div>${legend}<div style="margin-top:10px">
-        ${perPerson.map((x) => `<div class="hbar-row"><span class="nm">${esc(x.m.name)}</span>${stackBar(x.c, x.total, maxP, x.m.name)}<span class="small right">${x.total}</span></div>`).join('') || `<div class="muted">-</div>`}</div></div>
+        ${perPerson.map((x) => `<div class="hbar-row"><span class="nm link" data-member="${esc(x.m.id)}">${esc(x.m.name)}</span>${stackBar(x.c, x.total, maxP, x.m.name, 'm:' + x.m.id)}<span class="small right">${x.total}</span></div>`).join('') || `<div class="muted">-</div>`}</div></div>
       <div class="card"><div class="card-head"><h2>${esc(t('Tasks by project'))}</h2></div>${legend}<div style="margin-top:10px">
-        ${perProj.map((x) => `<div class="hbar-row"><span class="nm">${esc(x.p?.name || '?')}</span>${stackBar(x.c, x.total, maxJ, x.p?.name || '')}<span class="small right">${x.total}</span></div>`).join('') || `<div class="muted">-</div>`}</div></div>
+        ${perProj.map((x) => `<div class="hbar-row"><span class="nm link" data-proj="${esc(x.p?.id || '')}">${esc(x.p?.name || '?')}</span>${stackBar(x.c, x.total, maxJ, x.p?.name || '', 'p:' + (x.p?.id || ''))}<span class="small right">${x.total}</span></div>`).join('') || `<div class="muted">-</div>`}</div></div>
     </div>
     <div class="card" style="margin-top:16px"><div class="card-head"><h2 class="red">⚠ ${esc(t('Missed deadline: details'))}</h2><span class="count-badge red">${missed.length}</span></div>
       <div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Task'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Assignee'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Due'))}</th><th>${esc(t('Status'))}</th><th class="right">${esc(t('Days late'))}</th><th>${esc(t('Effort'))}</th></tr></thead><tbody>
-      ${missed.map((tk) => `<tr class="click" data-task="${esc(tk.id)}"><td><b>${esc(tk.title)}</b></td><td>${projectTag(byId('projects', tk.projectId))}</td><td>${person(tk.assigneeId)}</td><td>${flag(tk.priority)}</td><td class="red nowrap">${esc(fmtDate(tk.dueDate, true))}</td>
+      ${missed.map((tk) => `<tr class="click" data-task="${esc(tk.id)}"><td><b>${esc(tk.title)}</b></td><td><span class="link" data-proj="${esc(tk.projectId)}">${projectTag(byId('projects', tk.projectId))}</span></td><td>${missedPeople(tk).map((id) => `<span class="link" data-member="${esc(id)}">${person(id)}</span>`).join('<br>') || person(null)}</td><td>${flag(tk.priority)}</td><td class="red nowrap">${esc(fmtDate(tk.dueDate, true))}</td>
         <td>${C.isDone(tk) ? `${esc(t('Finished'))} ${esc(fmtDate(tk.completedAt))}` : `${statusIcon(tk.status)} ${esc(statusLabel(tk.status))}`}</td><td class="right"><b class="red">${C.daysLate(tk)}</b></td><td>${effort(tk.effort)}</td></tr>`).join('') || `<tr><td colspan="8" class="empty">${esc(t('No missed deadlines in this period.'))} 🎉</td></tr>`}
       </tbody></table></div></div>`;
   const shift = (n) => {
@@ -1298,7 +1483,77 @@ function viewDashboard(main) {
   $('#dNow', main).addEventListener('click', () => { ui.dAnchor = null; remember(); render(); });
   $('#dTeam', main).addEventListener('change', (e) => { ui.dTeam = e.target.value; remember(); render(); });
   $('#dProj', main).addEventListener('change', (e) => { ui.dProj = e.target.value; remember(); render(); });
+  // drill-down: every card, chart segment, person and project opens what it counts
+  const catLabel = (k) => t(DASH_CATS.find((x) => x[0] === k)[1]);
+  const kpi = {
+    all: () => drillTasks(t('Tasks due in period'), scoped),
+    open: () => drillTasks(t('In progress') + ' / ' + t('not started'), scoped.filter((tk) => ['progress', 'todo'].includes(dashCat(tk)))),
+    done: () => drillTasks(t('Completed'), scoped.filter(C.isDone)),
+    missed: () => drillTasks(t('Missed deadline'), missed),
+    unassigned: () => drillTasks(t('Unassigned tasks'), unassignedTasks),
+    idle: () => drillPeople(t('People with no open tasks'), idlePeople),
+    hours: () => { location.hash = '#/time'; },
+  };
+  $$('[data-kpi]', main).forEach((el) => el.addEventListener('click', () => kpi[el.dataset.kpi]()));
+  $$('[data-cat]', main).forEach((el) => el.addEventListener('click', () => drillTasks(catLabel(el.dataset.cat), scoped.filter((tk) => dashCat(tk) === el.dataset.cat))));
+  $$('[data-seg]', main).forEach((el) => el.addEventListener('click', () => {
+    const [key, k] = el.dataset.seg.split('|');
+    const [kind2, id] = key.split(':');
+    if (kind2 === 'm') drillTasks(`${memberName(id)} · ${catLabel(k)}`, scoped.filter((tk) => { const pt = C.partOf(tk, id); return pt && partCat(tk, pt) === k; }));
+    else drillTasks(`${byId('projects', id)?.name || ''} · ${catLabel(k)}`, scoped.filter((tk) => tk.projectId === id && dashCat(tk) === k));
+  }));
+  $$('[data-member]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); drillMember(el.dataset.member, scoped, label); }));
+  $$('[data-proj]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); if (el.dataset.proj) location.hash = `#/projects/${el.dataset.proj}`; }));
   $$('[data-task]', main).forEach((r) => r.addEventListener('click', () => openTask(r.dataset.task)));
+}
+// a list of tasks in a popup; a click opens the task
+function drillTasks(title, list) {
+  const rowsHtml = [...list].sort(sortTasks).map((tk) => `<tr class="click" data-dtask="${esc(tk.id)}"><td>${statusIcon(tk.status)} <b>${esc(tk.title)}</b></td>
+    <td><span class="link" data-dproj="${esc(tk.projectId)}">${projectTag(byId('projects', tk.projectId))}</span></td><td>${avatarStack(tk)}</td>
+    <td class="nowrap ${C.isOverdue(tk) ? 'red' : ''}">${esc(fmtDate(tk.dueDate))}</td><td style="min-width:80px">${progress(C.isDone(tk) ? 100 : tk.progress)}</td></tr>`).join('');
+  modal({
+    title: `${title} (${list.length})`, wide: true,
+    body: list.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Task'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Assignee'))}</th><th>${esc(t('Due'))}</th><th>${esc(t('Progress'))}</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`
+      : `<div class="muted">${esc(t('Nothing here.'))}</div>`,
+    onOpen: (f) => {
+      $$('[data-dproj]', f).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); U.closeModal(); location.hash = `#/projects/${el.dataset.dproj}`; }));
+      $$('[data-dtask]', f).forEach((el) => el.addEventListener('click', () => { U.closeModal(); openTask(el.dataset.dtask); }));
+    },
+  });
+}
+function drillPeople(title, people) {
+  modal({
+    title: `${title} (${people.length})`,
+    body: `<div class="due-list">${people.map((m) => `<div class="due-item" data-dmem="${esc(m.id)}">${avatar(m)}<div class="body"><div class="t">${esc(m.name)}</div><div class="s">${esc(roleLabel(m.role))} · ${esc(byId('teams', m.teamId)?.name || t('No team'))}</div></div></div>`).join('') || `<div class="muted">${esc(t('Nothing here.'))}</div>`}</div>`,
+    onOpen: (f) => $$('[data-dmem]', f).forEach((el) => el.addEventListener('click', () => drillMember(el.dataset.dmem, null))),
+  });
+}
+// one person: their open work and their tasks due in the selected period
+function drillMember(id, scoped, periodLabel) {
+  const m = byId('members', id);
+  if (!m) return;
+  const open = tasks().filter((tk) => { const pt = C.partOf(tk, id); return pt && !C.partDone(pt); }).sort(sortTasks);
+  const inPeriod = (scoped || []).filter((tk) => C.isAssigned(tk, id));
+  const line = (tk) => { const pt = C.partOf(tk, id); return `<tr class="click" data-dtask="${esc(tk.id)}"><td>${statusIcon(pt.status)} <b>${esc(tk.title)}</b><div class="small muted">${esc(byId('projects', tk.projectId)?.name || '')}</div></td>
+    <td class="nowrap">${fmtHours(pt.hours)}</td><td class="nowrap ${C.partOverdue(tk, pt) || C.partLate(tk, pt) ? 'red' : ''}">${esc(fmtDate(tk.dueDate))}</td><td style="min-width:80px">${progress(C.partDone(pt) ? 100 : pt.progress)}</td></tr>`; };
+  const table = (list) => list.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Task'))}</th><th>${esc(t('Allocated'))}</th><th>${esc(t('Due'))}</th><th>${esc(t('Progress'))}</th></tr></thead><tbody>${list.map(line).join('')}</tbody></table></div>` : `<div class="muted small">-</div>`;
+  const wk = C.startOfWeek(today());
+  const planned = C.plannedHours(id, wk, C.endOfWeek(today()));
+  modal({
+    title: m.name, wide: true,
+    body: `<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px">${avatar(m)}<div class="grow"><b>${esc(m.name)}</b> ${roleTag(m.role)} ${teamTag(m.teamId)}<div class="small muted">${esc(m.title || '')}${m.skills ? ' · ' + esc(m.skills) : ''}</div></div>
+      <div class="small right">${esc(t('Planned this week'))}: <b>${fmtHours(planned)}</b> / ${m.weeklyHours ?? 40}h</div></div>
+      <h3>${esc(t('Open tasks'))} (${open.length})</h3>${table(open)}
+      ${scoped ? `<h3 style="margin-top:14px">${esc(t('Due in {p}', { p: periodLabel || '' }))} (${inPeriod.length})</h3>${table(inPeriod)}` : ''}`,
+    extraButtons: `<button type="button" class="btn" id="dmAll">${esc(t('See all their tasks'))}</button>`,
+    onOpen: (f) => {
+      $$('[data-dtask]', f).forEach((el) => el.addEventListener('click', () => { U.closeModal(); openTask(el.dataset.dtask); }));
+      $('#dmAll', f).addEventListener('click', () => {
+        ui.tf = { ...(ui.tf || {}), who: id, status: '', due: '', project: '', priority: '', q: '', group: 'project', view: 'list' }; remember();
+        U.closeModal(); location.hash = '#/tasks';
+      });
+    },
+  });
 }
 function donut(counts, total) {
   const R = 70, r = 46, cx = 90, cy = 90;
@@ -1313,11 +1568,11 @@ function donut(counts, total) {
     const p = (ang, rad) => `${cx + rad * Math.cos(ang)},${cy + rad * Math.sin(ang)}`;
     const d = v === total ? `M${cx - R},${cy}a${R},${R} 0 1,0 ${2 * R},0a${R},${R} 0 1,0 ${-2 * R},0M${cx - r},${cy}a${r},${r} 0 1,1 ${2 * r},0a${r},${r} 0 1,1 ${-2 * r},0`
       : `M${p(s, R)}A${R},${R} 0 ${large} 1 ${p(e, R)}L${p(e, r)}A${r},${r} 0 ${large} 0 ${p(s, r)}Z`;
-    paths += `<path d="${d}" fill="${col}" fill-rule="evenodd" data-tip="${esc(`${esc(t(l))}: ${v} (${Math.round((v / total) * 100)}%)`)}"/>`;
+    paths += `<path class="click" data-cat="${k}" d="${d}" fill="${col}" fill-rule="evenodd" data-tip="${esc(`${esc(t(l))}: ${v} (${Math.round((v / total) * 100)}%)`)}"/>`;
     a0 = a1;
   });
   if (!total) paths = `<circle cx="${cx}" cy="${cy}" r="${(R + r) / 2}" fill="none" stroke="#e8eaee" stroke-width="${R - r}"/>`;
   return `<div class="donut-wrap"><svg width="180" height="180" viewBox="0 0 180 180" role="img" aria-label="${esc(t('Task status'))}">${paths}
     <text x="90" y="88" text-anchor="middle" font-size="28" font-weight="800" fill="#111418">${total}</text><text x="90" y="108" text-anchor="middle" font-size="12" fill="#6b7280">${esc(t('tasks'))}</text></svg>
-    <div class="donut-legend">${DASH_CATS.map(([k, l, col]) => `<div class="it"><span class="sw" style="background:${col}"></span>${esc(t(l))}<b>${counts[k]}</b></div>`).join('')}</div></div>`;
+    <div class="donut-legend">${DASH_CATS.map(([k, l, col]) => `<div class="it click" data-cat="${k}"><span class="sw" style="background:${col}"></span>${esc(t(l))}<b>${counts[k]}</b></div>`).join('')}</div></div>`;
 }

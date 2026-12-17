@@ -77,7 +77,7 @@ service cloud.firestore {
         (isLeader() && (mid != me() || (d().role == 'leader' && d().active == true)))
         || (isSup() && old().role == 'member' && d().role == 'member'
             && (old().teamId == myTeam() || old().teamId == null) && (d().teamId == myTeam() || d().teamId == null))
-        || (active() && mid == me() && onlyChanged(['name', 'skills', 'lang', 'u'])));
+        || (active() && mid == me() && onlyChanged(['name', 'skills', 'lang', 'notifSeenAt', 'u'])));
     }
 
     match /teams/{tid} {
@@ -162,6 +162,37 @@ service cloud.firestore {
       allow read: if active();
       allow create: if stamped() && (isLeader() || supOf(d().teamId));
       allow update: if stamped() && (isLeader() || (supOf(old().teamId) && supOf(d().teamId)));
+    }
+
+    // ---------- weekly reports (id = memberId_week). The author edits until lockAt (end of that week);
+    // the Leader, or the Supervisor of a Member's team, adds comments.
+    match /reports/{rid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader()
+        || (active() && acct().role != 'leader' && d().memberId == me() && rid == me() + '_' + d().week
+            && d().teamId == myTeam() && d().role == acct().role && d().lockAt is int
+            && d().lockAt > request.time.toMillis() && d().lockAt < request.time.toMillis() + 8 * 86400000
+            && d().get('cmts', {}).size() == 0));
+      allow update: if stamped() && (isLeader()
+        || (active() && old().memberId == me() && onlyChanged(['body', 'u']) && request.time.toMillis() < old().lockAt)
+        || (supOf(old().teamId) && old().role == 'member' && onlyChanged(['cmts', 'u'])
+            && d().cmts.diff(old().get('cmts', {})).removedKeys().size() == 0));
+    }
+
+    // ---------- whiteboard sticky notes: anyone in the team adds and moves notes; text and colour by the author or a manager
+    match /notes/{nid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader() || (active() && d().authorId == me() && myTeam() != null && d().teamId == myTeam()));
+      allow update: if stamped() && (isLeader() || (supOf(old().teamId) && d().teamId == old().teamId)
+        || (active() && old().authorId == me() && d().teamId == old().teamId && d().authorId == old().authorId)
+        || (active() && myTeam() != null && old().teamId == myTeam() && onlyChanged(['x', 'y', 'z', 'u'])));
+    }
+
+    // ---------- pinned notices: Leader for everyone or a team, Supervisor for their own team
+    match /announcements/{aid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader() || (d().authorId == me() && supOf(d().teamId)));
+      allow update: if stamped() && (isLeader() || (supOf(old().teamId) && old().authorId == me() && d().teamId == old().teamId));
     }
 
     // nothing is ever hard-deleted from the app (soft delete keeps sync cheap)

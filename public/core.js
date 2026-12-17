@@ -26,7 +26,7 @@ if (configured || useEmu) {
 }
 
 // ------------------------------------------------------------------ state
-export const COLLECTIONS = ['members', 'teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts'];
+export const COLLECTIONS = ['members', 'teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'notes', 'announcements'];
 export const S = {
   user: null,       // Firebase auth user
   me: null,         // members doc of the signed-in person
@@ -49,17 +49,26 @@ export const members = () => rows('members').sort((a, b) => a.name.localeCompare
 export const activeMembers = () => members().filter((m) => m.active !== false);
 export const teams = () => rows('teams').sort((a, b) => a.name.localeCompare(b.name));
 // draft projects (cloned, not yet published) stay out of every list, count and dashboard
-export const projects = () => rows('projects').filter((p) => !p.draft);
+const liveProjects = () => rows('projects').filter((p) => !p.draft);
+// Members see their own team's work only, plus any task they are on (and its project). Leaders and Supervisors see everything.
+const meId = () => S.me?.id;
+export const visibleTask = (x) => isManager() || (!!myTeam() && x.teamId === myTeam()) || isAssigned(x, meId()) || (!!meId() && x.leadId === meId());
+export const projects = () => {
+  const ps = liveProjects();
+  if (isManager()) return ps;
+  const mine = new Set(rows('tasks').filter((x) => isAssigned(x, meId()) || (!!meId() && x.leadId === meId())).map((x) => x.projectId));
+  return ps.filter((p) => (!!myTeam() && p.teamId === myTeam()) || mine.has(p.id));
+};
 export const draftProjects = () => rows('projects').filter((p) => p.draft && canManageProject(p));
 // approved tasks of one project (drafts included)
-export const tasksOf = (pid) => rows('tasks').filter((x) => x.projectId === pid && isApproved(x));
+export const tasksOf = (pid) => rows('tasks').filter((x) => x.projectId === pid && isApproved(x) && visibleTask(x));
 // tasks a Member proposed stay out of every list until a Leader/Supervisor approves them
 export const isApproved = (x) => !x.approval || x.approval === 'approved';
 const liveTasks = () => {
-  const live = new Set(projects().map((p) => p.id));
+  const live = new Set(liveProjects().map((p) => p.id));
   return rows('tasks').filter((x) => live.has(x.projectId));
 };
-export const tasks = () => liveTasks().filter(isApproved);
+export const tasks = () => liveTasks().filter((x) => isApproved(x) && visibleTask(x));
 // pending (and rejected) task requests this person should see
 export const taskRequests = () => liveTasks().filter((x) => !isApproved(x)
   && (x.createdBy === S.me?.id || (x.approval === 'pending' && canManageTask(x))));
@@ -376,6 +385,47 @@ export function unassignChanges(tk, memberId) {
   const rest = {};
   assigneeIds(tk).filter((id) => id !== memberId).forEach((id) => { const p = partOf(tk, id); rest[id] = { hours: p.hours, status: p.status, progress: p.progress, completedAt: p.completedAt }; });
   return { assigneeIds: Object.keys(rest), parts: { [memberId]: deleteField() }, ...(Object.keys(rest).length ? { estHours: Object.values(rest).reduce((a, x) => a + x.hours, 0), ...rollUp(rest) } : {}) };
+}
+
+// ------------------------------------------------------------------ weekly reports
+export const reportId = (memberId, week) => `${memberId}_${week}`;
+// who may read a report: the author, the Leader, and the Supervisor of a Member's team
+export const canReadReport = (r) => !!r && (r.memberId === S.me?.id || isLeader() || (isSup() && r.role === 'member' && !!myTeam() && r.teamId === myTeam()));
+export const writesReports = () => !!S.me && S.me.role !== 'leader';
+
+// ------------------------------------------------------------------ notices and notifications
+export const liveAnnouncements = () => rows('announcements')
+  .filter((a) => (!a.teamId || a.teamId === myTeam() || isLeader()) && (!a.expires || a.expires >= today()))
+  .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+// in-app notifications for the signed-in person (last 14 days), newest first
+export function notifications() {
+  const me = S.me?.id;
+  if (!me) return [];
+  const since = Date.now() - 14 * 864e5, td = today(), wkEnd = endOfWeek(td), wkMs = parse(startOfWeek(td)).getTime();
+  const out = [];
+  tasks().forEach((tk) => {
+    const pt = partOf(tk, me);
+    if (pt) {
+      let at = Number(tk.assignedAt?.[me]) || 0;
+      const pub = Number(byId('projects', tk.projectId)?.publishedAt) || 0;
+      if (at && pub > at) at = pub;
+      if (at > since && tk.assignedBy?.[me] !== me) out.push({ key: 'as' + tk.id, time: at, icon: '🆕', text: t('New task for you: {title}', { title: tk.title }), task: tk.id });
+      if (!partDone(pt) && tk.dueDate && tk.dueDate <= wkEnd) {
+        out.push(tk.dueDate < td
+          ? { key: 'od' + tk.id, time: wkMs, icon: '⚠️', text: t('Overdue: {title} (due {date})', { title: tk.title, date: tk.dueDate.split('-').reverse().slice(0, 2).join('/') }), task: tk.id, red: true }
+          : { key: 'du' + tk.id, time: wkMs, icon: '⏰', text: t('Due this week: {title} ({date})', { title: tk.title, date: tk.dueDate.split('-').reverse().slice(0, 2).join('/') }), task: tk.id });
+      }
+    }
+    if (tk.createdBy === me && tk.approvedBy && tk.approvedBy !== me && Number(tk.approvedAt) > since) out.push({ key: 'ap' + tk.id, time: Number(tk.approvedAt), icon: '✅', text: t('Your task proposal was approved: {title}', { title: tk.title }), task: tk.id });
+  });
+  projects().forEach((p) => {
+    const at = Number(p.publishedAt) || Number(p.createdAt) || 0;
+    if (myTeam() && p.teamId === myTeam() && p.createdBy !== me && at > since) out.push({ key: 'pj' + p.id, time: at, icon: '📁', text: t('New project in your team: {name}', { name: p.name }), proj: p.id });
+    if (p.ownerId === me && p.status !== 'completed' && p.dueDate && p.dueDate >= td && p.dueDate <= wkEnd) out.push({ key: 'pd' + p.id, time: wkMs, icon: '⏰', text: t('Project due this week: {name}', { name: p.name }), proj: p.id });
+  });
+  liveAnnouncements().forEach((a) => { if (a.authorId !== me && Number(a.createdAt) > since) out.push({ key: 'an' + a.id, time: Number(a.createdAt), icon: '📌', text: a.title, notice: a.id }); });
+  const seen = Number(S.me.notifSeenAt) || 0;
+  return out.map((n) => ({ ...n, unread: n.time > seen })).sort((a, b) => b.time - a.time);
 }
 
 // ------------------------------------------------------------------ task logic

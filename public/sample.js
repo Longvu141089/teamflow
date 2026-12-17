@@ -182,6 +182,17 @@ export async function loadSampleData(prog) {
       B.set('shifts', null, { memberId: M[u], teamId: memberTeam(u), date: dt, start: s, end: e, note: wd === 6 ? 'Weekend on-call' : '' });
     });
   }
+  // notices, sticky notes and last week's reports
+  B.set('announcements', null, { title: 'Year-end party on 27 Dec', body: 'Dinner at 18:30, location will follow. Please reply to your Supervisor by Friday.', teamId: null, expires: day(10), authorId: S.me.id, createdAt: Date.now() });
+  B.set('announcements', null, { title: 'Code freeze from 22 Dec', body: 'Only urgent fixes until 3 Jan.', teamId: T[0], expires: day(16), authorId: M['sup.dev'], createdAt: Date.now() - 864e5 });
+  [['Remember: demo for the customer on Friday 10:00', 'yellow', 'sup.dev'], ['Idea: dark mode for the mobile app?', 'pink', 'mai'], ['Need test devices: 2 Android, 1 iPhone', 'green', 'huy'],
+    ['Stand-up moves to 9:15 next week', 'blue', 'sup.dev'], ['Great job on the release 🎉', 'orange', 'lan']]
+    .forEach(([text, color, who], k) => B.set('notes', null, { teamId: T[0], text, color, x: 0.03 + (k % 4) * 0.24, y: 0.05 + Math.floor(k / 4) * 0.4, rot: [-1.5, 1, -0.5, 1.5, -1][k], z: k, authorId: M[who], createdAt: Date.now() }));
+  const lastWeek = C.startOfWeek(addDays(today(), -7));
+  [['minh', 'Done: invoice API endpoints, code review for Lan.\nIn progress: offline sync engine (65%).\nProblem: waiting for test data from QA.\nNext week: finish sync engine.'],
+    ['lan', 'Done: login page fixes.\nIn progress: API development.\nNext week: start invoice history page.'],
+    ['sup.dev', 'Team on track except the database task (overdue, discussed with Khoa).\nNext week: release planning for Mobile App v2.']]
+    .forEach(([u, body]) => { const p = people.find((x) => x[0] === u); B.set('reports', C.reportId(M[u], lastWeek), { memberId: M[u], teamId: T[p[3]], role: p[2], week: lastWeek, body, lockAt: C.parse(addDays(lastWeek, 7)).getTime(), cmts: {}, createdAt: Date.now() }); });
   await B.end();
   prog('');
 }
@@ -189,7 +200,7 @@ export async function loadSampleData(prog) {
 export async function removeSampleData(prog) {
   prog(t('Removing sample data...'));
   const B = new Batcher();
-  for (const c of ['teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts']) {
+  for (const c of ['teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'notes', 'announcements']) {
     rows(c).filter((r) => r.sample).forEach((r) => B.set(c, r.id, { del: true }));
   }
   await B.end();

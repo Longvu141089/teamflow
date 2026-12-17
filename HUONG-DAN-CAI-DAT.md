@@ -84,6 +84,7 @@ Các quy tắc này bảo đảm:
   - Gantt;
   - ghi chú;
   - giờ công theo người.
+- **Đề xuất task:** Member bấm **Đề xuất task** để tạo task cho chính mình trong dự án của nhóm. Task chỉ hiện trong danh sách sau khi Leader hoặc Supervisor của nhóm bấm **Duyệt**. Người duyệt có thể sửa chi tiết trước khi duyệt, hoặc từ chối kèm lý do.
 - **Task:** mọi task, lọc theo người, trạng thái, hạn (quá hạn, hôm nay, tuần, tháng), dự án và ưu tiên. Xem dạng danh sách hoặc Kanban. Bấm vào task để sửa, chấm effort, bình luận và ghi giờ.
 - **Giờ công:** bảng chấm công theo tuần. Member tự ghi giờ và xóa được dòng của mình trong vòng 24 giờ. Leader và Supervisor sửa được giờ công.
 - **Nhân sự:**

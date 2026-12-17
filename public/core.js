@@ -49,10 +49,16 @@ export const members = () => rows('members').sort((a, b) => a.name.localeCompare
 export const activeMembers = () => members().filter((m) => m.active !== false);
 export const teams = () => rows('teams').sort((a, b) => a.name.localeCompare(b.name));
 export const projects = () => rows('projects');
-export const tasks = () => {
+// tasks a Member proposed stay out of every list until a Leader/Supervisor approves them
+export const isApproved = (x) => !x.approval || x.approval === 'approved';
+const liveTasks = () => {
   const live = new Set(projects().map((p) => p.id));
   return rows('tasks').filter((x) => live.has(x.projectId));
 };
+export const tasks = () => liveTasks().filter(isApproved);
+// pending (and rejected) task requests this person should see
+export const taskRequests = () => liveTasks().filter((x) => !isApproved(x)
+  && (x.createdBy === S.me?.id || (x.approval === 'pending' && canManageTask(x))));
 
 // ------------------------------------------------------------------ sync (delta: only changed docs are read)
 let unsubs = [];
@@ -285,7 +291,9 @@ export const myTeam = () => S.me?.teamId || null;
 export const canManageTeam = (teamId) => isLeader() || (isSup() && !!myTeam() && teamId === myTeam());
 export const canManageProject = (p) => !!p && canManageTeam(p.teamId);
 export const canManageTask = (tk) => !!tk && canManageTeam(tk.teamId);
-export const canUpdateTaskStatus = (tk) => canManageTask(tk) || (tk && tk.assigneeId === S.me?.id);
+export const canUpdateTaskStatus = (tk) => canManageTask(tk) || (tk && isApproved(tk) && tk.assigneeId === S.me?.id);
+// a Member may propose tasks in projects that belong to their own team
+export const canProposeTask = (p) => !!p && !!myTeam() && p.teamId === myTeam() && p.status !== 'completed';
 export const canManageMember = (m) => isLeader() || (isSup() && m.role === 'member' && (!m.teamId || m.teamId === myTeam()));
 // people a manager may assign work to
 export const assignable = () => activeMembers().filter((m) => isLeader() || m.teamId === myTeam() || m.id === S.me?.id);

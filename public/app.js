@@ -99,6 +99,8 @@ const NAV = [
   ['tasks', '✅', 'Tasks'],
   ['time', '⏱️', 'Time'],
   ['workforce', '👥', 'Workforce'],
+  ['reports', '📝', 'Weekly reports'],
+  ['board', '🗒️', 'Whiteboard'],
   ['dashboard', '📊', 'Dashboard'],
 ];
 
@@ -108,11 +110,11 @@ function route() {
 }
 
 function render() {
-  if (!S.me) return;
+  if (!S.me || S.dragging) return; // a sticky note is being dragged: redraw when it is dropped
   const r = route();
   const scrollY = window.scrollY;
   const pendingLeave = C.isManager() ? rows('timeoff').filter((x) => x.status === 'pending' && canReviewLeave(x)).length : 0;
-  const myOverdue = tasks().filter((x) => C.partOverdue(x, C.partOf(x, S.me.id))).length;
+  const unreadNotes = C.notifications().filter((n) => n.unread).length;
   const reqCount = C.taskRequests().filter((x) => x.approval === 'pending' && C.canManageTask(x)).length;
   root.innerHTML = `
   <div class="app">
@@ -120,7 +122,7 @@ function render() {
       <div class="brand"><span class="brand-mark">TF</span>TeamFlow</div>
       <nav class="nav">
         ${NAV.map(([k, ico, label]) => `<a href="#/${k}" class="${r.name === k ? 'active' : ''}"><span class="ico">${ico}</span>${esc(t(label))}
-          ${k === 'home' && myOverdue ? `<span class="count" title="${esc(t('Overdue'))}">${myOverdue}</span>` : ''}
+          ${k === 'home' && unreadNotes ? `<span class="count" title="${esc(t('Notifications'))}">${unreadNotes}</span>` : ''}
           ${k === 'tasks' && reqCount ? `<span class="count" title="${esc(t('Task requests'))}">${reqCount}</span>` : ''}
           ${k === 'workforce' && pendingLeave ? `<span class="count" title="${esc(t('Pending requests'))}">${pendingLeave}</span>` : ''}</a>`).join('')}
       </nav>
@@ -139,7 +141,7 @@ function render() {
   $('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
   $$('.nav a').forEach((a) => a.addEventListener('click', () => $('#sidebar').classList.remove('open')));
   const main = $('#main');
-  const views = { home: viewHome, projects: viewProjects, tasks: viewTasks, time: viewTime, workforce: viewWorkforce, dashboard: viewDashboard };
+  const views = { home: viewHome, projects: viewProjects, tasks: viewTasks, time: viewTime, workforce: viewWorkforce, reports: viewReports, board: viewBoard, dashboard: viewDashboard };
   (views[r.name] || viewHome)(main, r);
   bindTips(main);
   window.scrollTo(0, scrollY);
@@ -251,7 +253,9 @@ function assigneeFields(tk, sel) {
     full[x.id] = parts[x.id] = { hours: x.hours, status: old?.status || 'todo', progress: old?.progress || 0, completedAt: old?.completedAt || null };
   });
   if (tk && Array.isArray(tk.assigneeIds)) C.assigneeIds(tk).filter((id) => !ids.includes(id)).forEach((id) => { parts[id] = C.deleteField(); });
-  return { assigneeIds: ids, parts, assigneeId: null, ...(sel.length ? { estHours: sel.reduce((a, x) => a + x.hours, 0), ...C.rollUp(full) } : {}) };
+  const assignedAt = {}, assignedBy = {};
+  ids.filter((id) => !(tk && C.isAssigned(tk, id))).forEach((id) => { assignedAt[id] = Date.now(); assignedBy[id] = S.me.id; });
+  return { assigneeIds: ids, parts, assigneeId: null, assignedAt, assignedBy, ...(sel.length ? { estHours: sel.reduce((a, x) => a + x.hours, 0), ...C.rollUp(full) } : {}) };
 }
 // update one person's part; when it is your own part and it just became done, offer to log the time
 async function setPart(tk, memberId, ch) {
@@ -531,6 +535,7 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
       await C.save('tasks', null, {
         projectId: p.id, teamId: p.teamId || null, phaseId: fd.phaseId || null, title: fd.title.trim(), description: fd.description,
         assigneeIds: sel.map((x) => x.id), parts, assigneeId: null, leadId: propose ? null : (fd.leadId || null), priority: fd.priority,
+        ...(propose ? {} : { assignedAt: Object.fromEntries(sel.map((x) => [x.id, Date.now()])), assignedBy: Object.fromEntries(sel.map((x) => [x.id, S.me.id])) }),
         approval: propose ? 'pending' : 'approved', ...top,
         startDate: fd.startDate || null, dueDate: fd.dueDate || null, estHours: sel.length ? sel.reduce((a, x) => a + x.hours, 0) : est, effort: 0,
         createdBy: S.me.id, createdAt: Date.now(),
@@ -650,6 +655,7 @@ function viewHome(main) {
     <div class="page-head"><div class="grow"><h1>${esc(greet)}, ${esc(S.me.name)}</h1>
       <div class="subtitle">${esc(new Date().toLocaleDateString(lang() === 'vi' ? 'vi-VN' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }))}</div></div>
       ${C.isManager() ? `<div class="seg" id="scope"><button data-s="me" class="${scope === 'me' ? 'on' : ''}">${esc(t('Mine'))}</button>${C.myTeam() ? `<button data-s="team" class="${scope === 'team' ? 'on' : ''}">${esc(t('My team'))}</button>` : ''}<button data-s="all" class="${scope === 'all' ? 'on' : ''}">${esc(t('Everyone'))}</button></div>` : ''}
+      ${C.isManager() ? `<button class="btn" id="hPin">📌 ${esc(t('Pin a notice'))}</button>` : ''}
       <button class="btn primary" id="hLog">+ ${esc(t('Log time'))}</button>
     </div>
     <div class="stat-strip">
@@ -659,6 +665,8 @@ function viewHome(main) {
       <div class="kpi"><span class="lbl">${esc(t('Due this month'))}</span><span class="val">${dueMonth.length + dueWeek.length + dueToday.length}</span></div>
       <div class="kpi"><span class="lbl">${esc(t('My hours this week'))}</span><span class="val">${fmtHours(hoursWeek)}</span><span class="sub">${esc(t('of {n}h available', { n: S.me.weeklyHours || 40 }))}</span></div>
     </div>
+    ${noticesCard()}
+    ${notificationsCard()}
     ${requestsCard()}
     ${overdue.length ? `<div class="card" style="margin-bottom:16px;border-color:#f3b4b4"><div class="card-head"><h2 class="red">⚠ ${esc(t('Overdue'))}</h2><span class="count-badge red">${overdue.length}</span></div><div class="due-list">${overdue.map(item).join('')}</div></div>` : ''}
     <div class="due-cols">
@@ -676,6 +684,8 @@ function viewHome(main) {
     </div>`;
   $$('#scope button', main).forEach((b) => b.addEventListener('click', () => { ui.homeScope = b.dataset.s; remember(); render(); }));
   $('#hLog', main).addEventListener('click', () => logTimeModal());
+  $('#hPin', main)?.addEventListener('click', () => noticeModal());
+  bindNotices(main);
   bindRequests(main);
   $$('[data-proj]', main).forEach((r) => r.addEventListener('click', () => { location.hash = `#/projects/${r.dataset.proj}`; }));
   bindTaskRows(main);
@@ -716,7 +726,7 @@ function viewProjects(main, r) {
   $('#newProj', main)?.addEventListener('click', () => projectModal());
 }
 function projectCard(p) {
-  const ts = C.tasksOf(p.id);
+  const ts = C.projectTasks(p.id);
   const done = ts.filter(C.isDone).length, od = ts.filter(C.isOverdue).length;
   const late = p.status !== 'completed' && p.dueDate && p.dueDate < today();
   return `<div class="pcard" style="--c:${esc(p.color)}" data-proj="${esc(p.id)}">
@@ -769,9 +779,9 @@ function projectModal(p) {
 
 function viewProject(main, id, tab) {
   const p = byId('projects', id);
-  if (!p || p.del || (p.draft && !C.canManageProject(p))) { main.innerHTML = `<div class="card empty">${esc(t('Project not found.'))} <a href="#/projects">${esc(t('Back to projects'))}</a></div>`; return; }
+  if (!p || p.del || (p.draft && !C.canManageProject(p)) || (!p.draft && !projects().some((x) => x.id === p.id))) { main.innerHTML = `<div class="card empty">${esc(t('Project not found.'))} <a href="#/projects">${esc(t('Back to projects'))}</a></div>`; return; }
   const mgr = C.canManageProject(p);
-  const ts = C.tasksOf(p.id);
+  const ts = C.tasksOf(p.id), all = C.projectTasks(p.id);
   const hours = rows('timelogs').filter((l) => l.projectId === p.id).reduce((s, l) => s + Number(l.hours || 0), 0);
   const late = p.status !== 'completed' && p.dueDate && p.dueDate < today();
   const tabs = [['list', t('List')], ['board', t('Board')], ['timeline', t('Timeline')], ['notes', t('Notes')], ['time', t('Time')]];
@@ -784,10 +794,10 @@ function viewProject(main, id, tab) {
     ${p.draft ? `<div class="card" style="margin-bottom:16px;background:#fff8e6;border-color:#f2d58a;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="tag draft">${esc(t('Draft'))}</span><span class="grow small">${esc(t('Only Leaders and Supervisors see this draft. Check names, dates and assignees, then publish it for the team.'))}</span><button class="btn primary" id="pubProj">${esc(t('Publish'))}</button></div>` : ''}
     <div class="stat-strip">
       <div class="kpi"><span class="lbl">${esc(t('Progress'))}</span><span class="val">${C.projectProgress(p.id)}%</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('Tasks'))}</span><span class="val">${ts.length}</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('Done'))}</span><span class="val">${ts.filter(C.isDone).length}</span></div>
-      <div class="kpi"><span class="lbl">${esc(t('In progress'))}</span><span class="val">${ts.filter((x) => x.status === 'in_progress' || x.status === 'review').length}</span></div>
-      <div class="kpi ${ts.some(C.isOverdue) ? 'alert' : ''}"><span class="lbl">⚠ ${esc(t('Overdue'))}</span><span class="val">${ts.filter(C.isOverdue).length}</span></div>
+      <div class="kpi"><span class="lbl">${esc(t('Tasks'))}</span><span class="val">${all.length}</span></div>
+      <div class="kpi"><span class="lbl">${esc(t('Done'))}</span><span class="val">${all.filter(C.isDone).length}</span></div>
+      <div class="kpi"><span class="lbl">${esc(t('In progress'))}</span><span class="val">${all.filter((x) => x.status === 'in_progress' || x.status === 'review').length}</span></div>
+      <div class="kpi ${all.some(C.isOverdue) ? 'alert' : ''}"><span class="lbl">⚠ ${esc(t('Overdue'))}</span><span class="val">${all.filter(C.isOverdue).length}</span></div>
       <div class="kpi"><span class="lbl">${esc(t('Hours logged'))}</span><span class="val">${fmtHours(hours)}</span></div>
     </div>
     <div class="tabs">${tabs.map(([k, l]) => `<a href="#/projects/${esc(p.id)}/${k}" class="${tab === k ? 'on' : ''}">${esc(l)}</a>`).join('')}</div>
@@ -862,7 +872,8 @@ function cloneProjectModal(p) {
         C.partsOf(x).filter((pt) => stillHere(pt.id)).forEach((pt) => { parts[pt.id] = { hours: pt.hours, status: 'todo', progress: 0, completedAt: null }; });
         b.set('tasks', null, {
           projectId: pid, teamId: p.teamId || null, phaseId: x.phaseId || null, title: x.title, description: x.description || '',
-          assigneeIds: Object.keys(parts), parts, assigneeId: null, leadId: x.leadId || null, priority: x.priority || 'normal',
+          assigneeIds: Object.keys(parts), parts, assigneeId: null,
+          assignedAt: Object.fromEntries(Object.keys(parts).map((id) => [id, Date.now()])), assignedBy: Object.fromEntries(Object.keys(parts).map((id) => [id, S.me.id])), leadId: x.leadId || null, priority: x.priority || 'normal',
           status: 'todo', progress: 0, completedAt: null, approval: 'approved', effort: 0,
           startDate: m1(x.startDate), dueDate: m1(x.dueDate), estHours: Number(x.estHours) || 0, createdBy: S.me.id, createdAt: Date.now(),
         });
@@ -1218,14 +1229,16 @@ function wfTeams(el, act) {
 }
 
 function wfCapacity(el) {
-  const wk = ui.capWeek || C.startOfWeek(today());
-  const wkEnd = addDays(wk, 6);
+  const monthMode = ui.capMode === 'month';
+  const wk = monthMode ? C.startOfMonth(ui.capMonth || today()) : ui.capWeek || C.startOfWeek(today());
+  const wkEnd = monthMode ? C.endOfMonth(wk) : addDays(wk, 6);
+  const workDays = C.workdays(wk, wkEnd);
   const team = ui.capTeam ?? (C.isSup() ? C.myTeam() : '');
   const list = activeMembers().filter((m) => !team || m.teamId === team);
   const data = list.map((m) => {
     let offDays = 0;
     for (let d = wk; d <= wkEnd; d = addDays(d, 1)) if (!C.isWeekend(d) && C.offOn(m.id, d)) offDays++;
-    const avail = Math.max(0, (m.weeklyHours ?? 40) * (5 - offDays) / 5);
+    const avail = Math.max(0, (m.weeklyHours ?? 40) * (workDays - offDays) / 5);
     const planned = C.plannedHours(m.id, wk, wkEnd);
     const logged = rows('timelogs').filter((l) => l.memberId === m.id && l.date >= wk && l.date <= wkEnd).reduce((s, l) => s + Number(l.hours || 0), 0);
     const util = avail ? planned / avail : planned > 0 ? 9 : 0;
@@ -1233,7 +1246,9 @@ function wfCapacity(el) {
     return { m, offDays, avail, planned, logged, util, open };
   }).sort((a, b) => b.util - a.util);
   const over = data.filter((d) => d.util > 1).length, idle = data.filter((d) => d.open === 0).length;
-  el.innerHTML = `<div class="filters"><button class="btn icon" id="cPrev">←</button><b>${esc(fmtDate(wk, true))} – ${esc(fmtDate(wkEnd, true))}</b><button class="btn icon" id="cNext">→</button><button class="btn sm" id="cNow">${esc(t('This week'))}</button>
+  const periodLabel = monthMode ? C.parse(wk).toLocaleDateString(lang() === 'vi' ? 'vi-VN' : 'en-GB', { month: 'long', year: 'numeric' }) : `${fmtDate(wk, true)} – ${fmtDate(wkEnd, true)}`;
+  el.innerHTML = `<div class="filters"><div class="seg" id="cMode"><button data-m="week" class="${monthMode ? '' : 'on'}">${esc(t('Week'))}</button><button data-m="month" class="${monthMode ? 'on' : ''}">${esc(t('Month'))}</button></div>
+    <button class="btn icon" id="cPrev">←</button><b style="min-width:150px;text-align:center">${esc(periodLabel)}</b><button class="btn icon" id="cNext">→</button><button class="btn sm" id="cNow">${esc(monthMode ? t('This month') : t('This week'))}</button>
     <select id="cTeam">${options(teams().map((x) => [x.id, x.name]), team, { empty: t('All teams') })}</select></div>
     <div class="stat-strip"><div class="kpi ${over ? 'alert' : ''}"><span class="lbl">${esc(t('Over-allocated'))}</span><span class="val">${over}</span></div>
       <div class="kpi"><span class="lbl">${esc(t('With no open tasks'))}</span><span class="val">${idle}</span></div>
@@ -1248,9 +1263,10 @@ function wfCapacity(el) {
       <span class="small"><b>${pct}%</b> · ${fmtHours(d.planned)} / ${fmtHours(d.avail)}<br><span class="muted">${esc(t('Logged'))} ${fmtHours(d.logged)}</span></span>${flagTxt}</div>`;
   }).join('') || `<div class="empty">${esc(t('No people match.'))}</div>`}
     <p class="small muted">${esc(t('Planned = remaining estimate of each open task, spread evenly over its working days. Approved leave lowers available hours. The bar scale goes to 150%.'))}</p></div>`;
-  const go = (v) => { ui.capWeek = v; remember(); render(); };
-  $('#cPrev', el).addEventListener('click', () => go(addDays(wk, -7)));
-  $('#cNext', el).addEventListener('click', () => go(addDays(wk, 7)));
+  const go = (v) => { if (monthMode) ui.capMonth = v; else ui.capWeek = v; remember(); render(); };
+  $('#cPrev', el).addEventListener('click', () => go(monthMode ? C.addMonths(wk, -1) : addDays(wk, -7)));
+  $('#cNext', el).addEventListener('click', () => go(monthMode ? C.addMonths(wk, 1) : addDays(wk, 7)));
+  $$('#cMode button', el).forEach((b) => b.addEventListener('click', () => { ui.capMode = b.dataset.m; remember(); render(); }));
   $('#cNow', el).addEventListener('click', () => go(null));
   $('#cTeam', el).addEventListener('change', (e) => { ui.capTeam = e.target.value; remember(); render(); });
 }
@@ -1575,4 +1591,189 @@ function donut(counts, total) {
   return `<div class="donut-wrap"><svg width="180" height="180" viewBox="0 0 180 180" role="img" aria-label="${esc(t('Task status'))}">${paths}
     <text x="90" y="88" text-anchor="middle" font-size="28" font-weight="800" fill="#111418">${total}</text><text x="90" y="108" text-anchor="middle" font-size="12" fill="#6b7280">${esc(t('tasks'))}</text></svg>
     <div class="donut-legend">${DASH_CATS.map(([k, l, col]) => `<div class="it click" data-cat="${k}"><span class="sw" style="background:${col}"></span>${esc(t(l))}<b>${counts[k]}</b></div>`).join('')}</div></div>`;
+}
+
+// =================================================================== notices (pinned on My work) and notifications
+function noticesCard() {
+  const list = C.liveAnnouncements();
+  if (!list.length) return '';
+  return `<div class="notices">${list.map((a) => `<div class="notice" data-notice="${esc(a.id)}"><span class="pin">📌</span><div class="grow"><div class="nt">${esc(a.title)}</div>${a.body ? `<div class="nb">${esc(a.body)}</div>` : ''}
+    <div class="small muted">${a.teamId ? teamTag(a.teamId) : `<span class="tag" style="background:#eef2ff">${esc(t('Whole company'))}</span>`} · ${esc(memberName(a.authorId))} · ${esc(fmtDate(C.ymd(new Date(a.createdAt || Date.now()))))}${a.expires ? ` · ${esc(t('until {d}', { d: fmtDate(a.expires) }))}` : ''}</div></div>
+    ${a.authorId === S.me.id || C.isLeader() ? `<button class="btn ghost icon sm" data-unpin="${esc(a.id)}" title="${esc(t('Remove notice'))}">✕</button>` : ''}</div>`).join('')}</div>`;
+}
+function bindNotices(el) {
+  $$('[data-unpin]', el).forEach((b) => b.addEventListener('click', () => confirmBox(t('Remove this notice?'), () => C.remove('announcements', b.dataset.unpin), t('Remove'))));
+  $$('[data-ntf]', el).forEach((r) => r.addEventListener('click', () => {
+    const n = C.notifications().find((x) => x.key === r.dataset.ntf);
+    if (!n) return;
+    if (n.task) openTask(n.task); else if (n.proj) location.hash = `#/projects/${n.proj}`; else if (n.report) location.hash = '#/reports'; else if (n.notice) $(`[data-notice="${n.notice}"]`)?.scrollIntoView({ behavior: 'smooth' });
+  }));
+  $('#ntfRead', el)?.addEventListener('click', async () => { try { await C.save('members', S.me.id, { notifSeenAt: Date.now() }); } catch (e) { toast(errMsg(e), true); } });
+  $('#ntfMore', el)?.addEventListener('click', () => { ui.ntfAll = !ui.ntfAll; remember(); render(); });
+}
+function notificationsCard() {
+  const list = C.notifications();
+  const unread = list.filter((n) => n.unread).length;
+  const shown = ui.ntfAll ? list : list.slice(0, 6);
+  return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>🔔 ${esc(t('Notifications'))}</h2>${unread ? `<span class="count-badge red">${unread}</span>` : ''}<span class="grow"></span>
+    ${unread ? `<button class="btn sm" id="ntfRead">${esc(t('Mark all as read'))}</button>` : ''}</div>
+    <div class="due-list">${shown.map((n) => `<div class="due-item ntf ${n.unread ? 'unread' : ''}" data-ntf="${esc(n.key)}"><span class="ni">${n.icon}</span><div class="body"><div class="t ${n.red ? 'red' : ''}">${esc(n.text)}</div></div>
+      <span class="d small muted">${esc(new Date(n.time).toLocaleDateString(lang() === 'vi' ? 'vi-VN' : 'en-GB', { day: 'numeric', month: 'short' }))}</span>${n.unread ? '<span class="dot-new"></span>' : ''}</div>`).join('') || `<div class="muted small">${esc(t('No notifications. You are all caught up.'))}</div>`}</div>
+    ${list.length > 6 ? `<button class="btn ghost sm" id="ntfMore" style="margin-top:6px">${esc(ui.ntfAll ? t('Show less') : t('Show all ({n})', { n: list.length }))}</button>` : ''}</div>`;
+}
+function noticeModal() {
+  const teamsFor = C.isLeader() ? teams() : teams().filter((x) => x.id === C.myTeam());
+  modal({
+    title: t('Pin a notice'),
+    body: `<div class="form-grid">
+      <label class="field full">${esc(t('Title'))}<input type="text" name="title" required maxlength="120"></label>
+      <label class="field full">${esc(t('Message'))}<textarea name="body" maxlength="2000"></textarea></label>
+      <label class="field">${esc(t('Who sees it'))}<select name="teamId">${C.isLeader() ? `<option value="">${esc(t('Whole company'))}</option>` : ''}${options(teamsFor.map((x) => [x.id, x.name]), C.isLeader() ? '' : C.myTeam())}</select></label>
+      <label class="field">${esc(t('Show until (optional)'))}<input type="date" name="expires" min="${today()}"></label></div>`,
+    submit: t('Pin'),
+    onSubmit: async (fd) => {
+      if (!fd.title.trim()) throw new Error(t('Title is required.'));
+      await C.save('announcements', null, { title: fd.title.trim(), body: fd.body || '', teamId: fd.teamId || null, expires: fd.expires || null, authorId: S.me.id, createdAt: Date.now() });
+      toast(t('Notice pinned.'));
+    },
+  });
+}
+
+// =================================================================== WEEKLY REPORTS
+function viewReports(main) {
+  const td = today(), thisWeek = C.startOfWeek(td);
+  const week = ui.rWeek || thisWeek;
+  const mine = C.writesReports();
+  const myR = byId('reports', C.reportId(S.me.id, thisWeek));
+  const myPast = rows('reports').filter((r) => r.memberId === S.me.id && r.week !== thisWeek).sort((a, b) => b.week.localeCompare(a.week));
+  // people whose reports this manager reads
+  const people = C.isLeader() ? activeMembers().filter((m) => m.role !== 'leader')
+    : C.isSup() ? activeMembers().filter((m) => m.role === 'member' && C.myTeam() && m.teamId === C.myTeam()) : [];
+  const team = ui.rTeam || '';
+  const shownPeople = people.filter((m) => !team || m.teamId === team);
+  const wkLabel = (w) => `${fmtDate(w, true)} – ${fmtDate(addDays(w, 6), true)}`;
+  const repRow = (m) => {
+    const r = byId('reports', C.reportId(m.id, week));
+    const ok = r && !r.del && (r.body || '').trim();
+    return `<tr class="click" data-rep="${esc(m.id)}"><td>${person(m.id)}</td><td>${roleTag(m.role)}</td><td>${teamTag(m.teamId)}</td>
+      <td>${ok ? `<span class="tag" style="background:#e3f6e8;color:#0a6b22">✓ ${esc(t('Submitted'))}</span>` : `<span class="tag" style="background:#fdecec;color:#b42323">${esc(t('Not yet'))}</span>`}</td>
+      <td class="small muted">${ok ? esc((r.body || '').trim().split('\n')[0].slice(0, 90)) : ''}</td><td class="small">${ok && C.reportComments(r.id).length ? `💬 ${C.reportComments(r.id).length}` : ''}</td></tr>`;
+  };
+  const submitted = shownPeople.filter((m) => (byId('reports', C.reportId(m.id, week))?.body || '').trim()).length;
+  main.innerHTML = `
+    <div class="page-head"><div class="grow"><h1>${esc(t('Weekly reports'))}</h1><div class="subtitle">${esc(t('A short free-text report of your week. You can edit it until the week ends.'))}</div></div></div>
+    ${mine ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>${esc(t('My report this week'))}</h2><span class="muted small">${esc(wkLabel(thisWeek))}</span><span class="grow"></span><span class="small muted" id="rState">${myR?.body ? esc(t('Saved')) : ''}</span></div>
+      <textarea id="rBody" class="report-box" placeholder="${esc(t('What did you finish this week? What is in progress? Any problems or help needed? Plans for next week?'))}">${esc(myR?.body || '')}</textarea>
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><button class="btn primary" id="rSave">${esc(t('Save report'))}</button><span class="small muted">${esc(t('Locks at the end of Sunday {d}.', { d: fmtDate(addDays(thisWeek, 6)) }))}</span></div>
+      ${myR ? reportComments(myR) : ''}</div>` : ''}
+    ${people.length ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>${esc(C.isLeader() ? t('Team reports') : t('My team\'s reports'))}</h2><span class="count-badge">${submitted}/${shownPeople.length}</span><span class="grow"></span>
+        <button class="btn icon" id="rPrev">←</button><b style="min-width:160px;text-align:center">${esc(wkLabel(week))}</b><button class="btn icon" id="rNext" ${week >= thisWeek ? 'disabled' : ''}>→</button><button class="btn sm" id="rNow">${esc(t('This week'))}</button>
+        ${C.isLeader() ? `<select id="rTeam">${options(teams().map((x) => [x.id, x.name]), team, { empty: t('All teams') })}</select>` : ''}</div>
+      <div class="table-wrap"><table class="tbl"><tbody>${shownPeople.map(repRow).join('') || `<tr><td class="empty">${esc(t('No people match.'))}</td></tr>`}</tbody></table></div></div>` : ''}
+    ${mine && myPast.length ? `<div class="card"><div class="card-head"><h2>${esc(t('My earlier reports'))}</h2></div>${myPast.map((r) => `<details class="rep-old"><summary><b>${esc(wkLabel(r.week))}</b>${C.reportComments(r.id).length ? ` · 💬 ${C.reportComments(r.id).length}` : ''}</summary><div class="notes-box">${esc(r.body || '-')}</div>${reportComments(r)}</details>`).join('')}</div>` : ''}`;
+  $('#rSave', main)?.addEventListener('click', async () => {
+    const body = $('#rBody', main).value;
+    try {
+      const id = C.reportId(S.me.id, thisWeek);
+      if (byId('reports', id)) await C.save('reports', id, { body });
+      else await C.save('reports', id, { memberId: S.me.id, teamId: C.myTeam(), role: S.me.role, week: thisWeek, body, lockAt: C.parse(addDays(thisWeek, 7)).getTime(), createdAt: Date.now() });
+      toast(t('Report saved.'));
+    } catch (e) { toast(errMsg(e), true); }
+  });
+  const go = (w) => { ui.rWeek = w; remember(); render(); };
+  $('#rPrev', main)?.addEventListener('click', () => go(addDays(week, -7)));
+  $('#rNext', main)?.addEventListener('click', () => go(addDays(week, 7)));
+  $('#rNow', main)?.addEventListener('click', () => go(null));
+  $('#rTeam', main)?.addEventListener('change', (e) => { ui.rTeam = e.target.value; remember(); render(); });
+  $$('[data-rep]', main).forEach((r) => r.addEventListener('click', () => reportModal(r.dataset.rep, week)));
+}
+function reportComments(r) {
+  const cs = C.reportComments(r.id);
+  if (!cs.length) return '';
+  return `<div style="margin-top:10px">${cs.map((c) => `<div class="comment">${avatar(byId('members', c.by))}<div class="b"><div class="who"><b>${esc(memberName(c.by))}</b> · ${esc(new Date(c.at || Date.now()).toLocaleString(lang() === 'vi' ? 'vi-VN' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' }))}</div><div style="white-space:pre-wrap">${esc(c.body)}</div></div></div>`).join('')}</div>`;
+}
+function reportModal(memberId, week) {
+  const m = byId('members', memberId);
+  const id = C.reportId(memberId, week);
+  const r = byId('reports', id);
+  const has = r && (r.body || '').trim();
+  modal({
+    title: `${m?.name || ''} · ${fmtDate(week, true)} – ${fmtDate(addDays(week, 6), true)}`, wide: true,
+    body: `${has ? `<div class="notes-box report-read">${esc(r.body)}</div>${reportComments(r)}
+      <label class="field" style="margin-top:12px">${esc(t('Add a comment'))}<textarea name="cmt" placeholder="${esc(t('Feedback for {name}...', { name: m?.name || '' }))}"></textarea></label>`
+      : `<div class="muted">${esc(t('{name} has not written a report for this week yet.', { name: m?.name || '' }))}</div>`}`,
+    submit: t('Send comment'),
+    onSubmit: has ? async (fd) => {
+      if (!(fd.cmt || '').trim()) throw new Error(t('Write a comment first.'));
+      await C.save('rcomments', null, { reportId: id, owner: r.memberId, teamId: r.teamId, role: r.role, by: S.me.id, body: fd.cmt.trim(), at: Date.now() });
+      toast(t('Comment sent.'));
+    } : undefined,
+  });
+}
+
+// =================================================================== WHITEBOARD (sticky notes per team)
+const NOTE_COLORS = { yellow: '#fff3a3', pink: '#ffd1e3', green: '#c9f2c7', blue: '#cfe7ff', orange: '#ffd8a8', purple: '#e3d5ff' };
+function viewBoard(main) {
+  const team = C.isLeader() ? (ui.bTeam || C.myTeam() || teams()[0]?.id || '') : C.myTeam();
+  if (!team) { main.innerHTML = `<div class="page-head"><h1>${esc(t('Whiteboard'))}</h1></div><div class="card empty">${esc(t('You are not in a team yet, so there is no team whiteboard to show.'))}</div>`; return; }
+  const notes = rows('notes').filter((n) => n.teamId === team).sort((a, b) => (a.z || 0) - (b.z || 0));
+  const canEdit = (n) => n.authorId === S.me.id || C.canManageTeam(n.teamId);
+  main.innerHTML = `
+    <div class="page-head"><div class="grow"><h1>${esc(t('Whiteboard'))}</h1><div class="subtitle">${esc(t('Sticky notes for the team: ideas, reminders, things to share. Drag a note to move it.'))}</div></div>
+      ${C.isLeader() ? `<select id="bTeam" style="width:auto">${options(teams().map((x) => [x.id, x.name]), team)}</select>` : teamTag(team)}
+      <button class="btn primary" id="bAdd">+ ${esc(t('Add a note'))}</button></div>
+    <div class="board" id="board">${notes.map((n, i) => `<div class="sticky" data-note="${esc(n.id)}" style="left:${(Number(n.x) || 0) * 100}%;top:${(Number(n.y) || 0) * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
+        <div class="sticky-text">${esc(n.text)}</div>
+        <div class="sticky-foot">${avatar(byId('members', n.authorId))}<span class="small">${esc((memberName(n.authorId) || '').split(' ').slice(-1)[0])}</span><span class="grow"></span>
+          ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`).join('')}
+      ${notes.length ? '' : `<div class="board-empty">🗒️ ${esc(t('No notes yet. Add the first one!'))}</div>`}</div>`;
+  $('#bTeam', main)?.addEventListener('change', (e) => { ui.bTeam = e.target.value; remember(); render(); });
+  $('#bAdd', main).addEventListener('click', () => noteModal(null, team));
+  $$('[data-nedit]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); noteModal(byId('notes', b.dataset.nedit), team); }));
+  $$('[data-ndel]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); confirmBox(t('Delete this note?'), () => C.remove('notes', b.dataset.ndel)); }));
+  // drag to move (mouse and touch); position is saved as a share of the board so it fits any screen
+  const board = $('#board', main);
+  $$('.sticky', board).forEach((el) => {
+    el.addEventListener('dblclick', () => { const n = byId('notes', el.dataset.note); if (n && canEdit(n)) noteModal(n, team); });
+    el.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button') || e.button > 0) return;
+      const br = board.getBoundingClientRect(), r = el.getBoundingClientRect();
+      const dx = e.clientX - r.left, dy = e.clientY - r.top;
+      let moved = false;
+      const z0 = el.style.zIndex;
+      S.dragging = true; el.classList.add('dragging'); el.style.zIndex = notes.length + 10; el.setPointerCapture(e.pointerId);
+      const pos = (ev) => ({ x: Math.min(Math.max(0, (ev.clientX - br.left - dx) / br.width), 1 - r.width / br.width), y: Math.min(Math.max(0, (ev.clientY - br.top - dy) / br.height), 1 - r.height / br.height) });
+      const move = (ev) => { moved = true; const p = pos(ev); el.style.left = p.x * 100 + '%'; el.style.top = p.y * 100 + '%'; };
+      const up = async (ev) => {
+        el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+        el.classList.remove('dragging'); S.dragging = false;
+        if (!moved) { el.style.zIndex = z0; return; } // a click or double-click: leave the note as it was
+        const p = pos(ev);
+        try { await C.save('notes', el.dataset.note, { x: Math.round(p.x * 1000) / 1000, y: Math.round(p.y * 1000) / 1000, z: Date.now() }); } catch (er) { toast(errMsg(er), true); render(); }
+      };
+      el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    });
+  });
+}
+function noteModal(n, team) {
+  const color = n?.color || 'yellow';
+  modal({
+    title: n ? t('Edit note') : t('Add a note'),
+    body: `<div class="form-grid"><label class="field full">${esc(t('Note'))}<textarea name="text" maxlength="500" style="min-height:120px;background:${NOTE_COLORS[color]}" id="nText">${esc(n?.text || '')}</textarea></label>
+      <div class="field full">${esc(t('Colour'))}<div class="note-colors">${Object.entries(NOTE_COLORS).map(([k, c]) => `<label><input type="radio" name="color" value="${k}" ${k === color ? 'checked' : ''}><span style="background:${c}"></span></label>`).join('')}</div></div></div>`,
+    submit: n ? t('Save') : t('Add to board'),
+    onOpen: (f) => $$('input[name=color]', f).forEach((r) => r.addEventListener('change', () => { $('#nText', f).style.background = NOTE_COLORS[r.value]; })),
+    onSubmit: async (fd) => {
+      if (!(fd.text || '').trim()) throw new Error(t('Write something on the note.'));
+      if (n) await C.save('notes', n.id, { text: fd.text.trim(), color: fd.color || 'yellow' });
+      else {
+        // first free spot on a 5 x 3 grid (or a slightly shifted one when the board is full)
+        const taken = rows('notes').filter((x) => x.teamId === team);
+        const slots = [...Array(15)].map((_, i) => ({ x: 0.03 + (i % 5) * 0.19, y: 0.04 + Math.floor(i / 5) * 0.31 }));
+        const free = slots.find((sl) => !taken.some((x) => Math.abs((Number(x.x) || 0) - sl.x) < 0.13 && Math.abs((Number(x.y) || 0) - sl.y) < 0.22));
+        const spot = free || { x: 0.05 + Math.random() * 0.7, y: 0.05 + Math.random() * 0.6 };
+        await C.save('notes', null, { teamId: team, text: fd.text.trim(), color: fd.color || 'yellow', x: spot.x, y: spot.y, rot: Math.round((Math.random() * 4 - 2) * 10) / 10, z: Date.now(), authorId: S.me.id, createdAt: Date.now() });
+      }
+    },
+  });
 }

@@ -1,0 +1,134 @@
+rules_version = '2';
+// TeamFlow security rules. Paste this whole file into Firebase console > Firestore Database > Rules > Publish.
+// Roles: leader (everything), supervisor (only their own team), member (own tasks, own time, own leave).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- who is calling
+    function signedIn() { return request.auth != null; }
+    function acctPath() { return /databases/$(database)/documents/accounts/$(request.auth.uid); }
+    function acct() { return get(acctPath()).data; }
+    function active() { return signedIn() && exists(acctPath()) && acct().active == true; }
+    function isLeader() { return active() && acct().role == 'leader'; }
+    function isSup() { return active() && acct().role == 'supervisor'; }
+    function me() { return acct().memberId; }
+    function myTeam() { return acct().teamId; }
+    function supOf(team) { return isSup() && myTeam() != null && team == myTeam(); }
+
+    // ---------- helpers
+    function d() { return request.resource.data; }
+    function old() { return resource.data; }
+    function stamped() { return d().u == request.time; }
+    function onlyChanged(keys) { return d().diff(old()).affectedKeys().hasOnly(keys); }
+    function cfgPath() { return /databases/$(database)/documents/config/app; }
+    function setupOpen() { return !exists(cfgPath()); }
+    function bootLeader() { return signedIn() && setupOpen() && getAfter(cfgPath()).data.leaderUid == request.auth.uid; }
+    function memberAfter(mid) { return getAfter(/databases/$(database)/documents/members/$(mid)).data; }
+    function memberBefore(mid) { return get(/databases/$(database)/documents/members/$(mid)).data; }
+
+    // ---------- setup flag (first Leader)
+    match /config/app {
+      allow get: if true;
+      allow create: if signedIn() && setupOpen() && d().leaderUid == request.auth.uid;
+      allow update: if isLeader();
+    }
+
+    // ---------- login ID -> internal e-mail (needed before sign-in, so readable by anyone who knows the ID)
+    match /logins/{username} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if bootLeader()
+        || isLeader()
+        || (isSup() && memberAfter(d().memberId).role == 'member' && memberAfter(d().memberId).teamId == myTeam());
+    }
+
+    // ---------- sign-in accounts (one per Firebase Auth user)
+    match /accounts/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || active());
+      allow list: if active();
+      allow create: if (bootLeader() && uid == request.auth.uid && d().role == 'leader' && d().active == true)
+        || (isLeader() && d().role == memberAfter(d().memberId).role && d().teamId == memberAfter(d().memberId).teamId)
+        || (isSup() && d().role == 'member' && d().teamId == myTeam() && memberAfter(d().memberId).teamId == myTeam()
+            && memberAfter(d().memberId).role == 'member');
+      allow update: if (isLeader() && (uid != request.auth.uid || (d().role == 'leader' && d().active == true))
+                        && d().role == memberAfter(d().memberId).role && d().teamId == memberAfter(d().memberId).teamId)
+        || (isSup() && old().role == 'member' && d().role == 'member' && d().memberId == old().memberId
+            && (old().teamId == myTeam() || old().teamId == null) && (d().teamId == myTeam() || d().teamId == null)
+            && d().teamId == memberAfter(d().memberId).teamId);
+    }
+
+    // ---------- staff profiles
+    match /members/{mid} {
+      allow read: if active();
+      allow create: if stamped() && ((bootLeader() && d().role == 'leader')
+        || isLeader()
+        || (isSup() && d().role == 'member' && d().teamId == myTeam()));
+      allow update: if stamped() && (
+        (isLeader() && (mid != me() || (d().role == 'leader' && d().active == true)))
+        || (isSup() && old().role == 'member' && d().role == 'member'
+            && (old().teamId == myTeam() || old().teamId == null) && (d().teamId == myTeam() || d().teamId == null))
+        || (active() && mid == me() && onlyChanged(['name', 'skills', 'lang', 'u'])));
+    }
+
+    match /teams/{tid} {
+      allow read: if active();
+      allow write: if (isLeader() || bootLeader()) && stamped();
+    }
+
+    // ---------- projects & tasks
+    match /projects/{pid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader() || supOf(d().teamId));
+      allow update: if stamped() && (isLeader() || (supOf(old().teamId) && supOf(d().teamId)));
+    }
+
+    match /tasks/{tid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader()
+        || (supOf(d().teamId) && getAfter(/databases/$(database)/documents/projects/$(d().projectId)).data.teamId == d().teamId));
+      allow update: if stamped() && (isLeader()
+        || (supOf(old().teamId) && supOf(d().teamId))
+        || (active() && old().assigneeId == me() && onlyChanged(['status', 'progress', 'completedAt', 'u'])));
+    }
+
+    match /comments/{cid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader() || (d().authorId == me() && supOf(d().teamId)
+            && get(/databases/$(database)/documents/tasks/$(d().taskId)).data.teamId == d().teamId));
+      allow update: if stamped() && onlyChanged(['del', 'u']) && (isLeader() || (active() && old().authorId == me()));
+    }
+
+    // ---------- time
+    match /timelogs/{lid} {
+      allow read: if active();
+      allow create: if stamped() && d().hours > 0 && d().hours <= 24 && (
+        isLeader() || supOf(d().teamId)
+        || (active() && d().memberId == me() && d().teamId == myTeam()));
+      // "edit time" is a Leader/Supervisor right; members can only remove their own entry within 24h
+      allow update: if stamped() && (isLeader()
+        || (supOf(old().teamId) && supOf(d().teamId))
+        || (active() && old().memberId == me() && onlyChanged(['del', 'u']) && d().del == true
+            && old().createdAt > request.time - duration.value(1, 'd')));
+    }
+
+    match /timeoff/{rid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader() || supOf(d().teamId)
+        || (active() && d().memberId == me() && d().teamId == myTeam() && d().status == 'pending'));
+      allow update: if stamped() && (isLeader()
+        || (supOf(old().teamId) && supOf(d().teamId) && old().memberId != me())
+        || (active() && old().memberId == me() && old().status == 'pending' && onlyChanged(['del', 'u'])));
+    }
+
+    match /shifts/{sid} {
+      allow read: if active();
+      allow create: if stamped() && (isLeader() || supOf(d().teamId));
+      allow update: if stamped() && (isLeader() || (supOf(old().teamId) && supOf(d().teamId)));
+    }
+
+    // nothing is ever hard-deleted from the app (soft delete keeps sync cheap)
+    match /{document=**} {
+      allow delete: if isLeader();
+    }
+  }
+}

@@ -412,4 +412,5 @@ export const VI = {
   'Planned this week': 'Kế hoạch tuần này',
   'Due in {p}': 'Hạn trong {p}',
   'See all their tasks': 'Xem mọi task của người này',
+  'Task not found.': 'Không tìm thấy task.',
 };

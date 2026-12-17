@@ -256,7 +256,7 @@ function assigneeFields(tk, sel) {
 // update one person's part; when it is your own part and it just became done, offer to log the time
 async function setPart(tk, memberId, ch) {
   const before = C.partOf(tk, memberId);
-  try { await C.save('tasks', tk.id, C.partChanges(tk, memberId, ch)); } catch (e) { toast(errMsg(e), true); return; }
+  try { await C.updateTask(tk.id, (fresh) => C.partChanges(fresh, memberId, ch)); } catch (e) { toast(errMsg(e), true); return; }
   if (ch.status === 'done' && before && !C.partDone(before) && memberId === S.me.id && C.isApproved(tk)) doneLogModal(tk.id);
 }
 // move a task to a status from the board: your own part if you are on it, otherwise (manager) everyone's part
@@ -267,15 +267,19 @@ async function setTaskStatus(tk, status) {
     if (after && after.status !== status && C.assigneeIds(after).length > 1) toast(t('Your part is updated. The task moves when everyone has reached that step.'));
     return;
   }
-  const ids = C.assigneeIds(tk);
-  let ch;
-  if (!Array.isArray(tk.assigneeIds) || !ids.length) ch = statusChanges(tk, status);
-  else {
+  // a manager moves everyone's part: parts already done keep their date; a finished task moved back reopens everyone
+  const move = (f) => {
+    const ids = C.assigneeIds(f);
+    if (!Array.isArray(f.assigneeIds) || !ids.length) return statusChanges(f, status);
     const parts = {};
-    ids.forEach((id) => { const pt = C.partOf(tk, id); parts[id] = { hours: pt.hours, status: pt.status, progress: pt.progress, completedAt: pt.completedAt, ...statusChanges(pt, status) }; });
-    ch = { parts, ...C.rollUp(parts) };
-  }
-  try { await C.save('tasks', tk.id, ch); } catch (e) { toast(errMsg(e), true); }
+    ids.forEach((id) => {
+      const pt = C.partOf(f, id);
+      const keep = C.partDone(pt) && (status === 'done' || !C.isDone(f));
+      parts[id] = { hours: pt.hours, status: pt.status, progress: pt.progress, completedAt: pt.completedAt, ...(keep ? {} : statusChanges(pt, status)) };
+    });
+    return { parts, ...C.rollUp(parts) };
+  };
+  try { await C.updateTask(tk.id, move); } catch (e) { toast(errMsg(e), true); }
 }
 function doneLogModal(taskId) {
   const tk = byId('tasks', taskId), part = tk && C.partOf(tk, S.me.id);
@@ -443,7 +447,7 @@ function refreshDrawer(force) {
   });
   $$('[data-effort] span', dr).forEach((s) => s.addEventListener('click', () => { const v = Number(s.dataset.v); setStatus({ effort: tk.effort === v ? 0 : v }); }));
   const readAss = mgr ? bindPicker($('#dAss', dr), (sel) => syncEst($('#dEst', dr), sel)) : () => [];
-  const fields = () => {
+  const fields = (fresh = tk) => {
     const ch = {
       title: $('#dTitle', dr).value.trim() || tk.title, leadId: $('#dLead', dr).value || null,
       priority: $('#dPri', dr).value, phaseId: $('#dPhase', dr).value || null, startDate: $('#dStart', dr).value || null,
@@ -451,13 +455,12 @@ function refreshDrawer(force) {
     };
     if (ch.startDate && ch.dueDate && ch.dueDate < ch.startDate) { toast(t('Due date cannot be before start date.'), true); return null; }
     const sel = readAss();
-    if (sel.length || ids.length) Object.assign(ch, assigneeFields(tk, sel));
+    if (sel.length || C.assigneeIds(fresh).length) Object.assign(ch, assigneeFields(fresh, sel));
     return ch;
   };
   $('#dSave', dr)?.addEventListener('click', async () => {
-    const ch = fields();
-    if (!ch) return;
-    try { await C.save('tasks', tk.id, ch); toast(t('Saved.')); } catch (e) { toast(errMsg(e), true); }
+    if (!fields()) return; // shows what is wrong
+    try { await C.updateTask(tk.id, (fresh) => fields(fresh)); toast(t('Saved.')); } catch (e) { toast(errMsg(e), true); }
   });
   $('#dDel', dr)?.addEventListener('click', () => confirmBox(t('Delete this task?'), async () => { await C.remove('tasks', tk.id); closeDrawer(); }));
   $('#dLog', dr)?.addEventListener('click', () => logTimeModal({ taskId: tk.id }));
@@ -855,10 +858,11 @@ function cloneProjectModal(p) {
       for (const x of src) {
         if (++n % 400 === 0) { await b.commit(); b = C.batch(); }
         const parts = {};
-        C.partsOf(x).forEach((pt) => { parts[pt.id] = { hours: pt.hours, status: 'todo', progress: 0, completedAt: null }; });
+        const stillHere = (id) => { const m = byId('members', id); return !!m && !m.del && m.active !== false; };
+        C.partsOf(x).filter((pt) => stillHere(pt.id)).forEach((pt) => { parts[pt.id] = { hours: pt.hours, status: 'todo', progress: 0, completedAt: null }; });
         b.set('tasks', null, {
           projectId: pid, teamId: p.teamId || null, phaseId: x.phaseId || null, title: x.title, description: x.description || '',
-          assigneeIds: C.assigneeIds(x), parts, assigneeId: null, leadId: x.leadId || null, priority: x.priority || 'normal',
+          assigneeIds: Object.keys(parts), parts, assigneeId: null, leadId: x.leadId || null, priority: x.priority || 'normal',
           status: 'todo', progress: 0, completedAt: null, approval: 'approved', effort: 0,
           startDate: m1(x.startDate), dueDate: m1(x.dueDate), estHours: Number(x.estHours) || 0, createdBy: S.me.id, createdAt: Date.now(),
         });
@@ -890,6 +894,8 @@ function phaseModal(p, ph) {
 }
 
 // ---------- Kanban
+// on the board, an assignee moves their own part, so compare with that
+const myStatus = (tk) => (C.isAssigned(tk, S.me.id) ? C.partOf(tk, S.me.id).status : tk.status);
 function renderBoard(el, ts, { projectId } = {}) {
   el.innerHTML = `<div class="kanban">${STATUSES.map((s) => {
     const list = ts.filter((x) => x.status === s).sort(sortTasks);
@@ -898,7 +904,7 @@ function renderBoard(el, ts, { projectId } = {}) {
         <div class="ttl">${esc(tk.title)}</div>
         <div class="meta">${flag(tk.priority)}<span class="sp"></span><span class="${C.isOverdue(tk) ? 'red' : ''}">📅 ${esc(fmtDate(tk.dueDate) || '-')}</span>${avatarStack(tk)}</div>
         ${s !== 'todo' ? progress(s === 'done' ? 100 : tk.progress) : ''}
-        ${C.canUpdateTaskStatus(tk) ? `<select class="kmove small" data-move="${esc(tk.id)}" aria-label="${esc(t('Move to'))}" style="min-height:28px;padding:2px 6px">${options(STATUSES.map((x) => [x, '→ ' + statusLabel(x)]), s)}</select>` : ''}
+        ${C.canUpdateTaskStatus(tk) ? `<select class="kmove small" data-move="${esc(tk.id)}" aria-label="${esc(t('Move to'))}" style="min-height:28px;padding:2px 6px">${options(STATUSES.map((x) => [x, '→ ' + statusLabel(x)]), myStatus(tk))}</select>` : ''}
       </div>`).join('')}
       ${projectId && C.canManageProject(byId('projects', projectId)) ? `<button class="btn ghost sm" data-addin="${s}">+ ${esc(t('Add task'))}</button>` : ''}
     </div>`;
@@ -915,7 +921,7 @@ function renderBoard(el, ts, { projectId } = {}) {
     col.addEventListener('drop', async (e) => {
       e.preventDefault(); col.classList.remove('drop');
       const tk = byId('tasks', dragId); dragId = null;
-      if (tk && tk.status !== col.dataset.col) await setTaskStatus(tk, col.dataset.col);
+      if (tk && myStatus(tk) !== col.dataset.col) await setTaskStatus(tk, col.dataset.col);
     });
   });
   $$('[data-move]', el).forEach((s) => s.addEventListener('change', async () => {
@@ -1151,7 +1157,7 @@ function memberModal(m) {
       $('#react', f)?.addEventListener('click', async () => { await C.updateMember(m, { active: true }); U.closeModal(); });
       $('#delm', f)?.addEventListener('click', () => confirmBox(t('Remove {name}? Their sign-in is switched off and they disappear from lists. Past time logs stay.', { name: m.name }), async () => {
         await C.updateMember(m, { active: false, del: true });
-        const b = C.batch(); tasks().filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); }).forEach((x) => b.set('tasks', x.id, C.unassignChanges(x, m.id))); await b.commit();
+        const b = C.batch(); rows('tasks').filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); }).forEach((x) => b.set('tasks', x.id, C.unassignChanges(x, m.id))); await b.commit();
       }, t('Remove')));
     },
     onSubmit: async (fd) => {

@@ -3,7 +3,7 @@ import {
   initializeApp, getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
   createUserWithEmailAndPassword, updatePassword, reauthenticateWithCredential, EmailAuthProvider,
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
-  collection, doc, getDoc, getDocsFromCache, onSnapshot, query, where, writeBatch, serverTimestamp,
+  collection, doc, getDoc, getDocsFromCache, onSnapshot, query, where, writeBatch, serverTimestamp, runTransaction,
   Timestamp, deleteField, connectAuthEmulator, connectFirestoreEmulator, deleteApp, inMemoryPersistence, setPersistence,
 } from './fb.js';
 import { firebaseConfig, LOGIN_DOMAIN } from './firebase-config.js';
@@ -275,6 +275,16 @@ export async function save(c, id, data, { merge = true } = {}) {
   return ref.id;
 }
 export const remove = (c, id) => save(c, id, { del: true });
+// change a task from its latest stored state (so two people updating their parts at once can't overwrite each other's totals)
+export async function updateTask(id, fn) {
+  const ref = doc(db, 'tasks', id);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new Error(t('Task not found.'));
+    const ch = fn({ ...snap.data(), id });
+    if (ch) tx.set(ref, stamp(ch), { merge: true });
+  });
+}
 export function batch() {
   const b = writeBatch(db);
   return {
@@ -348,7 +358,7 @@ export function rollUp(parts) {
   const all = (st) => list.every((x) => x.status === st);
   const progress = Math.round(list.reduce((s, x) => s + (x.status === 'done' ? 100 : Number(x.progress) || 0), 0) / list.length);
   if (all('done')) return { status: 'done', progress: 100, completedAt: list.map((x) => x.completedAt || '').sort().pop() || today() };
-  const status = all('todo') && progress === 0 ? 'todo' : list.every((x) => x.status === 'done' || x.status === 'review') ? 'review' : 'in_progress';
+  const status = all('todo') ? 'todo' : list.every((x) => x.status === 'done' || x.status === 'review') ? 'review' : 'in_progress';
   return { status, progress, completedAt: null };
 }
 // the changes for one person's part (pass status and/or progress); returns fields to save on the task

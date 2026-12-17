@@ -28,6 +28,13 @@ service cloud.firestore {
     // people on a task: assigneeIds (several people) or, on older tasks, a single assigneeId
     function onTask(tk) { return me() in tk.get('assigneeIds', [tk.get('assigneeId', null)]); }
     function approved(tk) { return tk.get('approval', 'approved') == 'approved'; }
+    function projectOf(tk) { return get(/databases/$(database)/documents/projects/$(tk.projectId)).data; }
+    // a shared task may say "done" only when every part is done (checked for up to 12 people)
+    function pDone(i) { return d().assigneeIds.size() <= i || d().parts[d().assigneeIds[i]].status == 'done'; }
+    function allPartsDone() {
+      return d().assigneeIds.size() <= 12 && pDone(0) && pDone(1) && pDone(2) && pDone(3) && pDone(4) && pDone(5)
+        && pDone(6) && pDone(7) && pDone(8) && pDone(9) && pDone(10) && pDone(11);
+    }
 
     // ---------- setup flag (first Leader)
     match /config/app {
@@ -97,7 +104,8 @@ service cloud.firestore {
             && d().progress == 0 && d().completedAt == null && d().get('leadId', null) == null
             && !('approvedBy' in d()) && !('approvedAt' in d()) && !('del' in d())
             && get(/databases/$(database)/documents/projects/$(d().projectId)).data.teamId == d().teamId
-            && get(/databases/$(database)/documents/projects/$(d().projectId)).data.status != 'completed'));
+            && get(/databases/$(database)/documents/projects/$(d().projectId)).data.status != 'completed'
+            && get(/databases/$(database)/documents/projects/$(d().projectId)).data.get('draft', false) == false));
       allow update: if stamped() && (isLeader()
         || (supOf(old().teamId) && supOf(d().teamId))
         // older single-assignee task: the assignee updates its status and progress
@@ -108,7 +116,8 @@ service cloud.firestore {
             && onlyChanged(['parts', 'status', 'progress', 'completedAt', 'u'])
             && d().parts.diff(old().parts).affectedKeys().hasOnly([me()])
             && d().parts[me()].keys().hasOnly(['hours', 'status', 'progress', 'completedAt'])
-            && d().parts[me()].hours == old().parts[me()].hours)
+            && d().parts[me()].hours == old().parts[me()].hours
+            && (d().status == 'done') == allPartsDone() && (d().status == 'done' || d().completedAt == null))
         // the Member who proposed a task can withdraw it (or clear a rejected one)
         || (active() && old().createdBy == me() && old().get('approval', 'approved') != 'approved'
             && onlyChanged(['del', 'u']) && d().del == true));
@@ -125,7 +134,7 @@ service cloud.firestore {
     // a Member logs time only on an approved task they are assigned to or lead
     function taskOk(id) {
       let tk = get(/databases/$(database)/documents/tasks/$(id)).data;
-      return approved(tk) && (onTask(tk) || tk.get('leadId', null) == me());
+      return approved(tk) && (onTask(tk) || tk.get('leadId', null) == me()) && projectOf(tk).get('draft', false) == false;
     }
     match /timelogs/{lid} {
       allow read: if active();

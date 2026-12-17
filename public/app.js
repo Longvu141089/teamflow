@@ -1711,30 +1711,35 @@ function reportModal(memberId, week) {
   });
 }
 
-// =================================================================== WHITEBOARD (sticky notes per team)
+// =================================================================== WHITEBOARD (one shared sticky-note board for everyone)
 const NOTE_COLORS = { yellow: '#fff3a3', pink: '#ffd1e3', green: '#c9f2c7', blue: '#cfe7ff', orange: '#ffd8a8', purple: '#e3d5ff' };
 function viewBoard(main) {
-  const team = C.isLeader() ? (ui.bTeam || C.myTeam() || teams()[0]?.id || '') : C.myTeam();
-  if (!team) { main.innerHTML = `<div class="page-head"><h1>${esc(t('Whiteboard'))}</h1></div><div class="card empty">${esc(t('You are not in a team yet, so there is no team whiteboard to show.'))}</div>`; return; }
-  const notes = rows('notes').filter((n) => n.teamId === team).sort((a, b) => (a.z || 0) - (b.z || 0));
-  const canEdit = (n) => n.authorId === S.me.id || C.canManageTeam(n.teamId);
+  const notes = rows('notes').sort((a, b) => (a.z || 0) - (b.z || 0));
+  // notes from the former team boards can sit on the same spot: fan them out a little so none is hidden
+  const placed = [];
+  const at = (n) => {
+    let x = Number(n.x) || 0, y = Number(n.y) || 0;
+    while (placed.some((q) => Math.abs(q.x - x) < 0.02 && Math.abs(q.y - y) < 0.03)) { x = Math.min(x + 0.03, 0.85); y = Math.min(y + 0.05, 0.75); if (x >= 0.85 && y >= 0.75) break; }
+    placed.push({ x, y });
+    return { x, y };
+  };
+  // the author changes text and colour; the Leader and Supervisors can tidy up any note
+  const canEdit = (n) => n.authorId === S.me.id || C.isManager();
   main.innerHTML = `
-    <div class="page-head"><div class="grow"><h1>${esc(t('Whiteboard'))}</h1><div class="subtitle">${esc(t('Sticky notes for the team: ideas, reminders, things to share. Drag a note to move it.'))}</div></div>
-      ${C.isLeader() ? `<select id="bTeam" style="width:auto">${options(teams().map((x) => [x.id, x.name]), team)}</select>` : teamTag(team)}
+    <div class="page-head"><div class="grow"><h1>${esc(t('Whiteboard'))}</h1><div class="subtitle">${esc(t('A shared board for everyone: ideas, reminders, things to share. Drag a note to move it.'))}</div></div>
       <button class="btn primary" id="bAdd">+ ${esc(t('Add a note'))}</button></div>
-    <div class="board" id="board">${notes.map((n, i) => `<div class="sticky" data-note="${esc(n.id)}" style="left:${(Number(n.x) || 0) * 100}%;top:${(Number(n.y) || 0) * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
+    <div class="board" id="board">${notes.map((n, i) => { const q = at(n); return `<div class="sticky" data-note="${esc(n.id)}" style="left:${q.x * 100}%;top:${q.y * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
         <div class="sticky-text">${esc(n.text)}</div>
         <div class="sticky-foot">${avatar(byId('members', n.authorId))}<span class="small">${esc((memberName(n.authorId) || '').split(' ').slice(-1)[0])}</span><span class="grow"></span>
-          ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`).join('')}
+          ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`; }).join('')}
       ${notes.length ? '' : `<div class="board-empty">🗒️ ${esc(t('No notes yet. Add the first one!'))}</div>`}</div>`;
-  $('#bTeam', main)?.addEventListener('change', (e) => { ui.bTeam = e.target.value; remember(); render(); });
-  $('#bAdd', main).addEventListener('click', () => noteModal(null, team));
-  $$('[data-nedit]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); noteModal(byId('notes', b.dataset.nedit), team); }));
+  $('#bAdd', main).addEventListener('click', () => noteModal(null));
+  $$('[data-nedit]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); noteModal(byId('notes', b.dataset.nedit)); }));
   $$('[data-ndel]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); confirmBox(t('Delete this note?'), () => C.remove('notes', b.dataset.ndel)); }));
   // drag to move (mouse and touch); position is saved as a share of the board so it fits any screen
   const board = $('#board', main);
   $$('.sticky', board).forEach((el) => {
-    el.addEventListener('dblclick', () => { const n = byId('notes', el.dataset.note); if (n && canEdit(n)) noteModal(n, team); });
+    el.addEventListener('dblclick', () => { const n = byId('notes', el.dataset.note); if (n && canEdit(n)) noteModal(n); });
     el.addEventListener('pointerdown', (e) => {
       if (e.target.closest('button') || e.button > 0) return;
       const br = board.getBoundingClientRect(), r = el.getBoundingClientRect();
@@ -1755,7 +1760,7 @@ function viewBoard(main) {
     });
   });
 }
-function noteModal(n, team) {
+function noteModal(n) {
   const color = n?.color || 'yellow';
   modal({
     title: n ? t('Edit note') : t('Add a note'),
@@ -1768,11 +1773,11 @@ function noteModal(n, team) {
       if (n) await C.save('notes', n.id, { text: fd.text.trim(), color: fd.color || 'yellow' });
       else {
         // first free spot on a 5 x 3 grid (or a slightly shifted one when the board is full)
-        const taken = rows('notes').filter((x) => x.teamId === team);
+        const taken = rows('notes');
         const slots = [...Array(15)].map((_, i) => ({ x: 0.03 + (i % 5) * 0.19, y: 0.04 + Math.floor(i / 5) * 0.31 }));
         const free = slots.find((sl) => !taken.some((x) => Math.abs((Number(x.x) || 0) - sl.x) < 0.13 && Math.abs((Number(x.y) || 0) - sl.y) < 0.22));
         const spot = free || { x: 0.05 + Math.random() * 0.7, y: 0.05 + Math.random() * 0.6 };
-        await C.save('notes', null, { teamId: team, text: fd.text.trim(), color: fd.color || 'yellow', x: spot.x, y: spot.y, rot: Math.round((Math.random() * 4 - 2) * 10) / 10, z: Date.now(), authorId: S.me.id, createdAt: Date.now() });
+        await C.save('notes', null, { teamId: C.myTeam() || null, text: fd.text.trim(), color: fd.color || 'yellow', x: spot.x, y: spot.y, rot: Math.round((Math.random() * 4 - 2) * 10) / 10, z: Date.now(), authorId: S.me.id, createdAt: Date.now() });
       }
     },
   });

@@ -32,6 +32,12 @@ service cloud.firestore {
       return d().owner == r.memberId && d().teamId == r.teamId && d().role == r.role
         && (isLeader() || (supOf(r.teamId) && r.role == 'member'));
     }
+    // a sticky note stays on the board and is a short text
+    function noteOk() {
+      return d().text is string && d().text.size() <= 500
+        && d().x is number && d().x >= 0 && d().x <= 1 && d().y is number && d().y >= 0 && d().y <= 1
+        && d().z is number && d().z <= request.time.toMillis() + 86400000;
+    }
     function onTask(tk) { return me() in tk.get('assigneeIds', [tk.get('assigneeId', null)]); }
     function approved(tk) { return tk.get('approval', 'approved') == 'approved'; }
     function projectOf(tk) { return get(/databases/$(database)/documents/projects/$(tk.projectId)).data; }
@@ -195,13 +201,15 @@ service cloud.firestore {
       allow update: if stamped() && (isLeader() || (active() && old().by == me() && onlyChanged(['body', 'del', 'u'])));
     }
 
-    // ---------- whiteboard sticky notes: anyone in the team adds and moves notes; text and colour by the author or a manager
+    // ---------- whiteboard: one shared board. Everyone adds and moves notes; text and colour by the
+    // author, the Leader or a Supervisor
     match /notes/{nid} {
       allow read: if active();
-      allow create: if stamped() && (isLeader() || (active() && d().authorId == me() && myTeam() != null && d().teamId == myTeam()));
-      allow update: if stamped() && (isLeader() || (supOf(old().teamId) && d().teamId == old().teamId)
-        || (active() && old().authorId == me() && d().teamId == old().teamId && d().authorId == old().authorId)
-        || (active() && myTeam() != null && old().teamId == myTeam() && onlyChanged(['x', 'y', 'z', 'u'])));
+      allow create: if stamped() && noteOk() && !('del' in d()) && (isLeader()
+        || (active() && d().authorId == me() && (d().get('teamId', null) == null || d().teamId == myTeam())));
+      allow update: if stamped() && active() && noteOk() && (isLeader()
+        || ((isSup() || old().authorId == me()) && onlyChanged(['text', 'color', 'del', 'x', 'y', 'z', 'u']))
+        || onlyChanged(['x', 'y', 'z', 'u']));
     }
 
     // ---------- pinned notices: Leader for everyone or a team, Supervisor for their own team

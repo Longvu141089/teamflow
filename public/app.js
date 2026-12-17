@@ -1715,15 +1715,23 @@ function reportModal(memberId, week) {
 const NOTE_COLORS = { yellow: '#fff3a3', pink: '#ffd1e3', green: '#c9f2c7', blue: '#cfe7ff', orange: '#ffd8a8', purple: '#e3d5ff' };
 function viewBoard(main) {
   const notes = rows('notes').sort((a, b) => (a.z || 0) - (b.z || 0));
+  // notes from the former team boards can sit on the same spot: fan them out a little so none is hidden
+  const placed = [];
+  const at = (n) => {
+    let x = Number(n.x) || 0, y = Number(n.y) || 0;
+    while (placed.some((q) => Math.abs(q.x - x) < 0.02 && Math.abs(q.y - y) < 0.03)) { x = Math.min(x + 0.03, 0.85); y = Math.min(y + 0.05, 0.75); if (x >= 0.85 && y >= 0.75) break; }
+    placed.push({ x, y });
+    return { x, y };
+  };
   // the author changes text and colour; the Leader and Supervisors can tidy up any note
   const canEdit = (n) => n.authorId === S.me.id || C.isManager();
   main.innerHTML = `
     <div class="page-head"><div class="grow"><h1>${esc(t('Whiteboard'))}</h1><div class="subtitle">${esc(t('A shared board for everyone: ideas, reminders, things to share. Drag a note to move it.'))}</div></div>
       <button class="btn primary" id="bAdd">+ ${esc(t('Add a note'))}</button></div>
-    <div class="board" id="board">${notes.map((n, i) => `<div class="sticky" data-note="${esc(n.id)}" style="left:${(Number(n.x) || 0) * 100}%;top:${(Number(n.y) || 0) * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
+    <div class="board" id="board">${notes.map((n, i) => { const q = at(n); return `<div class="sticky" data-note="${esc(n.id)}" style="left:${q.x * 100}%;top:${q.y * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
         <div class="sticky-text">${esc(n.text)}</div>
         <div class="sticky-foot">${avatar(byId('members', n.authorId))}<span class="small">${esc((memberName(n.authorId) || '').split(' ').slice(-1)[0])}</span><span class="grow"></span>
-          ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`).join('')}
+          ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`; }).join('')}
       ${notes.length ? '' : `<div class="board-empty">🗒️ ${esc(t('No notes yet. Add the first one!'))}</div>`}</div>`;
   $('#bAdd', main).addEventListener('click', () => noteModal(null));
   $$('[data-nedit]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); noteModal(byId('notes', b.dataset.nedit)); }));

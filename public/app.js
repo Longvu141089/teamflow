@@ -278,7 +278,7 @@ function refreshDrawer(force) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${projectTag(p)} ${phases.find((x) => x.id === tk.phaseId) ? `<span class="tag" style="background:#f0f2f5">${esc(phases.find((x) => x.id === tk.phaseId).name)}</span>` : ''} ${C.isOverdue(tk) ? `<span class="tag st-at_risk">⚠ ${esc(relDue(tk.dueDate))}</span>` : ''} ${C.finishedLate(tk) ? `<span class="tag st-on_hold">${esc(t('Finished late'))}</span>` : ''}</div>
       ${!C.isApproved(tk) ? `<div class="card" style="background:${tk.approval === 'rejected' ? '#fdecec' : '#fff8e6'};box-shadow:none;padding:12px">
         <b>${esc(tk.approval === 'rejected' ? t('Rejected') : t('Waiting for approval'))}</b> · <span class="small">${esc(t('Proposed by {name}', { name: byId('members', tk.createdBy)?.name || '?' }))}</span>${tk.rejectReason ? `<div class="small">${esc(tk.rejectReason)}</div>` : ''}
-        ${tk.approval === 'pending' && mgr ? `<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm primary" data-approve="${esc(tk.id)}">✓ ${esc(t('Approve'))}</button><button class="btn sm danger" data-reject="${esc(tk.id)}">✕ ${esc(t('Reject'))}</button><span class="small muted" style="align-self:center">${esc(t('You can edit the details below before approving.'))}</span></div>` : ''}
+        ${tk.approval === 'pending' && mgr ? `<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm primary" data-approve="${esc(tk.id)}">✓ ${esc(t('Approve'))}</button><button class="btn sm danger" data-reject="${esc(tk.id)}">✕ ${esc(t('Reject'))}</button><span class="small muted" style="align-self:center">${esc(t('Edits below are saved when you approve.'))}</span></div>` : ''}
         ${tk.createdBy === S.me.id && !mgr ? `<div style="margin-top:8px"><button class="btn sm" data-withdraw="${esc(tk.id)}">${esc(tk.approval === 'pending' ? t('Withdraw') : t('Dismiss'))}</button></div>` : ''}
       </div>` : ''}
       <div class="form-grid">
@@ -333,18 +333,23 @@ function refreshDrawer(force) {
     setStatus(ch);
   });
   $$('[data-effort] span', dr).forEach((s) => s.addEventListener('click', () => { const v = Number(s.dataset.v); setStatus({ effort: tk.effort === v ? 0 : v }); }));
-  $('#dSave', dr)?.addEventListener('click', async () => {
+  const fields = () => {
     const ch = {
       title: $('#dTitle', dr).value.trim() || tk.title, assigneeId: $('#dAss', dr).value || null, leadId: $('#dLead', dr).value || null,
       priority: $('#dPri', dr).value, phaseId: $('#dPhase', dr).value || null, startDate: $('#dStart', dr).value || null,
       dueDate: $('#dDue', dr).value || null, estHours: Number($('#dEst', dr).value) || 0, description: $('#dDesc', dr).value,
     };
-    if (ch.startDate && ch.dueDate && ch.dueDate < ch.startDate) { toast(t('Due date cannot be before start date.'), true); return; }
+    if (ch.startDate && ch.dueDate && ch.dueDate < ch.startDate) { toast(t('Due date cannot be before start date.'), true); return null; }
+    return ch;
+  };
+  $('#dSave', dr)?.addEventListener('click', async () => {
+    const ch = fields();
+    if (!ch) return;
     try { await C.save('tasks', tk.id, ch); toast(t('Saved.')); } catch (e) { toast(errMsg(e), true); }
   });
   $('#dDel', dr)?.addEventListener('click', () => confirmBox(t('Delete this task?'), async () => { await C.remove('tasks', tk.id); closeDrawer(); }));
   $('#dLog', dr)?.addEventListener('click', () => logTimeModal({ taskId: tk.id }));
-  bindRequests(dr);
+  bindRequests(dr, mgr ? fields : null);
   $$('[data-withdraw]', dr).forEach((b) => b.addEventListener('click', closeDrawer));
   $('#dCmtBtn', dr)?.addEventListener('click', async () => {
     const body = $('#dCmt', dr).value.trim();
@@ -368,7 +373,7 @@ function statusChanges(tk, status) {
 function newTaskModal({ projectId, phaseId, status } = {}) {
   // Leaders/Supervisors create tasks directly; anyone else proposes one for approval (assigned to themselves)
   const managed = projects().filter((p) => C.canManageProject(p));
-  const propose = !managed.length || (projectId && !C.canManageProject(byId('projects', projectId)));
+  const propose = !managed.length;
   const myProjects = propose ? projects().filter(C.canProposeTask) : managed;
   if (!myProjects.length) { toast(propose ? t('You can only propose tasks in projects of your own team.') : t('Create a project first.'), true); return; }
   const p0 = myProjects.find((p) => p.id === projectId) || myProjects[0];
@@ -465,14 +470,19 @@ function requestsCard() {
     ? `<button class="btn sm" data-approve="${esc(x.id)}">✓ ${esc(t('Approve'))}</button> <button class="btn sm danger" data-reject="${esc(x.id)}">✕ ${esc(t('Reject'))}</button>`
     : mine(x) ? `<button class="btn sm" data-withdraw="${esc(x.id)}">${esc(x.approval === 'pending' ? t('Withdraw') : t('Dismiss'))}</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
 }
-function bindRequests(el) {
+// editedFields: in the task drawer, returns the edited details so Approve saves them too (null = invalid, don't approve)
+function bindRequests(el, editedFields) {
   $$('[data-req]', el).forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('button')) openTask(r.dataset.req); }));
-  $$('[data-approve]', el).forEach((b) => b.addEventListener('click', () => approveTask(b.dataset.approve)));
+  $$('[data-approve]', el).forEach((b) => b.addEventListener('click', () => {
+    const extra = editedFields ? editedFields() : {};
+    if (extra) approveTask(b.dataset.approve, extra);
+  }));
   $$('[data-reject]', el).forEach((b) => b.addEventListener('click', () => rejectTask(b.dataset.reject)));
   $$('[data-withdraw]', el).forEach((b) => b.addEventListener('click', () => C.remove('tasks', b.dataset.withdraw).catch((er) => toast(errMsg(er), true))));
 }
-async function approveTask(id) {
-  try { await C.save('tasks', id, { approval: 'approved', approvedBy: S.me.id, approvedAt: Date.now(), leadId: byId('tasks', id)?.leadId || S.me.id }); toast(t('Task approved.')); } catch (e) { toast(errMsg(e), true); }
+async function approveTask(id, extra = {}) {
+  const leadId = extra.leadId || byId('tasks', id)?.leadId || S.me.id;
+  try { await C.save('tasks', id, { ...extra, leadId, approval: 'approved', approvedBy: S.me.id, approvedAt: Date.now() }); toast(t('Task approved.')); } catch (e) { toast(errMsg(e), true); }
 }
 function rejectTask(id) {
   modal({

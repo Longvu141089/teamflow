@@ -379,5 +379,5 @@ export const VI = {
   'Reject task request': 'Từ chối đề xuất task',
   'Reason (optional)': 'Lý do (không bắt buộc)',
   'Proposed by {name}': 'Đề xuất bởi {name}',
-  'You can edit the details below before approving.': 'Bạn có thể sửa chi tiết bên dưới trước khi duyệt.',
+  'Edits below are saved when you approve.': 'Các thay đổi bên dưới sẽ được lưu khi bạn duyệt.',
 };

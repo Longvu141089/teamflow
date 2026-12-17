@@ -89,13 +89,17 @@ service cloud.firestore {
         // a Member proposes a task for themselves in a project of their own team; it waits for approval
         || (active() && myTeam() != null && d().teamId == myTeam() && d().approval == 'pending'
             && d().createdBy == me() && d().assigneeId == me() && d().status == 'todo' && d().effort == 0
-            && get(/databases/$(database)/documents/projects/$(d().projectId)).data.teamId == d().teamId));
+            && d().progress == 0 && d().completedAt == null && d().get('leadId', null) == null
+            && !('approvedBy' in d()) && !('approvedAt' in d()) && !('del' in d())
+            && get(/databases/$(database)/documents/projects/$(d().projectId)).data.teamId == d().teamId
+            && get(/databases/$(database)/documents/projects/$(d().projectId)).data.status != 'completed'));
       allow update: if stamped() && (isLeader()
         || (supOf(old().teamId) && supOf(d().teamId))
         || (active() && old().assigneeId == me() && old().get('approval', 'approved') == 'approved'
             && onlyChanged(['status', 'progress', 'completedAt', 'u']))
         // the Member who proposed a task can withdraw it (or clear a rejected one)
-        || (active() && old().createdBy == me() && old().get('approval', 'approved') != 'approved' && onlyChanged(['del', 'u'])));
+        || (active() && old().createdBy == me() && old().get('approval', 'approved') != 'approved'
+            && onlyChanged(['del', 'u']) && d().del == true));
     }
 
     match /comments/{cid} {
@@ -106,11 +110,17 @@ service cloud.firestore {
     }
 
     // ---------- time
+    // a Member logs time only on an approved task they are assigned to or lead
+    function taskOk(id) {
+      let tk = get(/databases/$(database)/documents/tasks/$(id)).data;
+      return tk.get('approval', 'approved') == 'approved' && (tk.assigneeId == me() || tk.get('leadId', null) == me());
+    }
     match /timelogs/{lid} {
       allow read: if active();
       allow create: if stamped() && d().hours > 0 && d().hours <= 24 && (
         isLeader() || supOf(d().teamId)
-        || (active() && d().memberId == me() && d().teamId == myTeam()));
+        || (active() && d().memberId == me() && d().teamId == myTeam()
+            && (d().get('taskId', null) == null || taskOk(d().taskId))));
       // "edit time" is a Leader/Supervisor right; members can only remove their own entry within 24h
       allow update: if stamped() && (isLeader()
         || (supOf(old().teamId) && supOf(d().teamId))

@@ -113,6 +113,7 @@ function render() {
   const scrollY = window.scrollY;
   const pendingLeave = C.isManager() ? rows('timeoff').filter((x) => x.status === 'pending' && canReviewLeave(x)).length : 0;
   const myOverdue = tasks().filter((x) => x.assigneeId === S.me.id && C.isOverdue(x)).length;
+  const reqCount = C.taskRequests().filter((x) => x.approval === 'pending' && C.canManageTask(x)).length;
   root.innerHTML = `
   <div class="app">
     <aside class="sidebar" id="sidebar">
@@ -120,6 +121,7 @@ function render() {
       <nav class="nav">
         ${NAV.map(([k, ico, label]) => `<a href="#/${k}" class="${r.name === k ? 'active' : ''}"><span class="ico">${ico}</span>${esc(t(label))}
           ${k === 'home' && myOverdue ? `<span class="count" title="${esc(t('Overdue'))}">${myOverdue}</span>` : ''}
+          ${k === 'tasks' && reqCount ? `<span class="count" title="${esc(t('Task requests'))}">${reqCount}</span>` : ''}
           ${k === 'workforce' && pendingLeave ? `<span class="count" title="${esc(t('Pending requests'))}">${pendingLeave}</span>` : ''}</a>`).join('')}
       </nav>
       <div class="sidebar-foot">
@@ -266,7 +268,7 @@ function refreshDrawer(force) {
   const logs = rows('timelogs').filter((l) => l.taskId === tk.id).sort((a, b) => b.date.localeCompare(a.date));
   const logged = logs.reduce((s, l) => s + Number(l.hours || 0), 0);
   const cs = C.comments(tk.id);
-  const canLog = tk.assigneeId === S.me.id || mgr;
+  const canLog = C.isApproved(tk) && (tk.assigneeId === S.me.id || mgr);
   const scroll = $('#drawer .drawer-body')?.scrollTop || 0;
   const people = C.assignable();
   if (tk.assigneeId && !people.find((m) => m.id === tk.assigneeId)) people.push(byId('members', tk.assigneeId));
@@ -274,6 +276,11 @@ function refreshDrawer(force) {
     <div class="drawer-head">${statusIcon(tk.status)}<h2>${esc(tk.title)}</h2><button class="btn ghost icon" data-close aria-label="${esc(t('Close'))}">✕</button></div>
     <div class="drawer-body">
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${projectTag(p)} ${phases.find((x) => x.id === tk.phaseId) ? `<span class="tag" style="background:#f0f2f5">${esc(phases.find((x) => x.id === tk.phaseId).name)}</span>` : ''} ${C.isOverdue(tk) ? `<span class="tag st-at_risk">⚠ ${esc(relDue(tk.dueDate))}</span>` : ''} ${C.finishedLate(tk) ? `<span class="tag st-on_hold">${esc(t('Finished late'))}</span>` : ''}</div>
+      ${!C.isApproved(tk) ? `<div class="card" style="background:${tk.approval === 'rejected' ? '#fdecec' : '#fff8e6'};box-shadow:none;padding:12px">
+        <b>${esc(tk.approval === 'rejected' ? t('Rejected') : t('Waiting for approval'))}</b> · <span class="small">${esc(t('Proposed by {name}', { name: byId('members', tk.createdBy)?.name || '?' }))}</span>${tk.rejectReason ? `<div class="small">${esc(tk.rejectReason)}</div>` : ''}
+        ${tk.approval === 'pending' && mgr ? `<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm primary" data-approve="${esc(tk.id)}">✓ ${esc(t('Approve'))}</button><button class="btn sm danger" data-reject="${esc(tk.id)}">✕ ${esc(t('Reject'))}</button><span class="small muted" style="align-self:center">${esc(t('You can edit the details below before approving.'))}</span></div>` : ''}
+        ${tk.createdBy === S.me.id && !mgr ? `<div style="margin-top:8px"><button class="btn sm" data-withdraw="${esc(tk.id)}">${esc(tk.approval === 'pending' ? t('Withdraw') : t('Dismiss'))}</button></div>` : ''}
+      </div>` : ''}
       <div class="form-grid">
         <label class="field">${esc(t('Status'))}<select id="dStatus" ${canStatus ? '' : 'disabled'}>${options(STATUSES.map((s) => [s, statusLabel(s)]), tk.status)}</select></label>
         <label class="field"><span>${esc(t('Progress'))}: <b id="dProgV">${C.isDone(tk) ? 100 : tk.progress || 0}</b>%</span><input type="range" id="dProg" min="0" max="100" step="5" value="${C.isDone(tk) ? 100 : tk.progress || 0}" ${canStatus ? '' : 'disabled'}></label>
@@ -337,6 +344,8 @@ function refreshDrawer(force) {
   });
   $('#dDel', dr)?.addEventListener('click', () => confirmBox(t('Delete this task?'), async () => { await C.remove('tasks', tk.id); closeDrawer(); }));
   $('#dLog', dr)?.addEventListener('click', () => logTimeModal({ taskId: tk.id }));
+  bindRequests(dr);
+  $$('[data-withdraw]', dr).forEach((b) => b.addEventListener('click', closeDrawer));
   $('#dCmtBtn', dr)?.addEventListener('click', async () => {
     const body = $('#dCmt', dr).value.trim();
     if (!body) return;
@@ -357,25 +366,28 @@ function statusChanges(tk, status) {
 
 // =================================================================== task create modal
 function newTaskModal({ projectId, phaseId, status } = {}) {
-  const myProjects = projects().filter((p) => C.canManageProject(p));
-  if (!myProjects.length) { toast(t('Create a project first.'), true); return; }
-  const p0 = byId('projects', projectId) || myProjects[0];
+  // Leaders/Supervisors create tasks directly; anyone else proposes one for approval (assigned to themselves)
+  const managed = projects().filter((p) => C.canManageProject(p));
+  const propose = !managed.length || (projectId && !C.canManageProject(byId('projects', projectId)));
+  const myProjects = propose ? projects().filter(C.canProposeTask) : managed;
+  if (!myProjects.length) { toast(propose ? t('You can only propose tasks in projects of your own team.') : t('Create a project first.'), true); return; }
+  const p0 = myProjects.find((p) => p.id === projectId) || myProjects[0];
   const people = C.assignable();
   modal({
-    title: t('New task'),
-    body: `<div class="form-grid">
+    title: propose ? t('Propose a task') : t('New task'),
+    body: `${propose ? `<p class="small muted" style="margin-top:0">${esc(t('The task is assigned to you. It appears in lists after a Leader or Supervisor of your team approves it.'))}</p>` : ''}<div class="form-grid">
       <label class="field full">${esc(t('Title'))}<input type="text" name="title" required></label>
       <label class="field">${esc(t('Project'))}<select name="projectId" id="ntProj">${options(myProjects.map((p) => [p.id, p.name]), p0.id)}</select></label>
       <label class="field">${esc(t('Phase'))}<select name="phaseId" id="ntPhase"></select></label>
-      <label class="field">${esc(t('Assignee'))}<select name="assigneeId">${options(people.map((m) => [m.id, m.name]), '', { empty: t('Unassigned') })}</select></label>
-      <label class="field">${esc(t('Lead'))}<select name="leadId">${options(activeMembers().map((m) => [m.id, m.name]), S.me.id, { empty: '-' })}</select></label>
+      ${propose ? '' : `<label class="field">${esc(t('Assignee'))}<select name="assigneeId">${options(people.map((m) => [m.id, m.name]), '', { empty: t('Unassigned') })}</select></label>
+      <label class="field">${esc(t('Lead'))}<select name="leadId">${options(activeMembers().map((m) => [m.id, m.name]), S.me.id, { empty: '-' })}</select></label>`}
       <label class="field">${esc(t('Priority'))}<select name="priority">${options(PRIORITIES.map((x) => [x, priorityLabel(x)]), 'normal')}</select></label>
       <label class="field">${esc(t('Estimated hours'))}<input type="number" name="estHours" min="0" step="0.5" value="8"></label>
       <label class="field">${esc(t('Start date'))}<input type="date" name="startDate" value="${today()}"></label>
       <label class="field">${esc(t('Due date'))}<input type="date" name="dueDate" value="${addDays(today(), 7)}"></label>
       <label class="field full">${esc(t('Description'))}<textarea name="description"></textarea></label>
     </div>`,
-    submit: t('Create task'),
+    submit: propose ? t('Send for approval') : t('Create task'),
     onOpen: (f) => {
       const fill = () => { const p = byId('projects', $('#ntProj', f).value); $('#ntPhase', f).innerHTML = options((p?.phases || []).map((x) => [x.id, x.name]), phaseId || p?.phases?.[0]?.id, { empty: '-' }); };
       $('#ntProj', f).addEventListener('change', fill); fill();
@@ -386,11 +398,12 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
       const p = byId('projects', fd.projectId);
       await C.save('tasks', null, {
         projectId: p.id, teamId: p.teamId || null, phaseId: fd.phaseId || null, title: fd.title.trim(), description: fd.description,
-        assigneeId: fd.assigneeId || null, leadId: fd.leadId || null, priority: fd.priority, status: status || 'todo',
+        assigneeId: propose ? S.me.id : (fd.assigneeId || null), leadId: propose ? null : (fd.leadId || null), priority: fd.priority,
+        status: propose ? 'todo' : (status || 'todo'), approval: propose ? 'pending' : 'approved',
         startDate: fd.startDate || null, dueDate: fd.dueDate || null, estHours: Number(fd.estHours) || 0, progress: 0, effort: 0,
         completedAt: null, createdBy: S.me.id, createdAt: Date.now(),
       });
-      toast(t('Task created.'));
+      toast(propose ? t('Sent for approval.') : t('Task created.'));
     },
   });
 }
@@ -436,6 +449,40 @@ function logTimeModal({ taskId, projectId, log, memberId } = {}) {
   });
 }
 
+// =================================================================== task requests (Member proposals)
+function requestsCard() {
+  const reqs = C.taskRequests().sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  if (!reqs.length) return '';
+  const mine = (x) => x.createdBy === S.me.id;
+  const pendingForMe = reqs.filter((x) => x.approval === 'pending' && C.canManageTask(x)).length;
+  return `<div class="card" style="margin-bottom:16px;border-color:#d9cffc"><div class="card-head"><h2>📝 ${esc(t('Task requests'))}</h2>${pendingForMe ? `<span class="count-badge red">${pendingForMe}</span>` : ''}<span class="grow"></span><span class="small muted">${esc(t('Tasks proposed by Members, waiting for approval'))}</span></div>
+    <div class="table-wrap"><table class="tbl"><tbody>${reqs.map((x) => `<tr class="click" data-req="${esc(x.id)}">
+      <td><b>${esc(x.title)}</b><div class="small muted">${esc(byId('projects', x.projectId)?.name || '')}</div></td>
+      <td>${person(x.createdBy)}</td><td>${flag(x.priority)}</td>
+      <td class="nowrap small">${esc(fmtDate(x.startDate))} → ${esc(fmtDate(x.dueDate))}<br><span class="muted">${fmtHours(x.estHours)}</span></td>
+      <td>${x.approval === 'rejected' ? `<span class="tag st-at_risk">${esc(t('Rejected'))}</span>${x.rejectReason ? `<div class="small muted">${esc(x.rejectReason)}</div>` : ''}` : `<span class="tag st-on_hold">${esc(t('Waiting for approval'))}</span>`}</td>
+      <td class="nowrap right">${x.approval === 'pending' && C.canManageTask(x)
+    ? `<button class="btn sm" data-approve="${esc(x.id)}">✓ ${esc(t('Approve'))}</button> <button class="btn sm danger" data-reject="${esc(x.id)}">✕ ${esc(t('Reject'))}</button>`
+    : mine(x) ? `<button class="btn sm" data-withdraw="${esc(x.id)}">${esc(x.approval === 'pending' ? t('Withdraw') : t('Dismiss'))}</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
+}
+function bindRequests(el) {
+  $$('[data-req]', el).forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('button')) openTask(r.dataset.req); }));
+  $$('[data-approve]', el).forEach((b) => b.addEventListener('click', () => approveTask(b.dataset.approve)));
+  $$('[data-reject]', el).forEach((b) => b.addEventListener('click', () => rejectTask(b.dataset.reject)));
+  $$('[data-withdraw]', el).forEach((b) => b.addEventListener('click', () => C.remove('tasks', b.dataset.withdraw).catch((er) => toast(errMsg(er), true))));
+}
+async function approveTask(id) {
+  try { await C.save('tasks', id, { approval: 'approved', approvedBy: S.me.id, approvedAt: Date.now(), leadId: byId('tasks', id)?.leadId || S.me.id }); toast(t('Task approved.')); } catch (e) { toast(errMsg(e), true); }
+}
+function rejectTask(id) {
+  modal({
+    title: t('Reject task request'),
+    body: `<label class="field">${esc(t('Reason (optional)'))}<input type="text" name="reason"></label>`,
+    submit: t('Reject'),
+    onSubmit: async (fd) => { await C.save('tasks', id, { approval: 'rejected', approvedBy: S.me.id, rejectReason: fd.reason || '' }); },
+  });
+}
+
 // =================================================================== HOME / My work
 function viewHome(main) {
   const td = today(), wkEnd = C.endOfWeek(td), moEnd = C.endOfMonth(td);
@@ -474,6 +521,7 @@ function viewHome(main) {
       <div class="kpi"><span class="lbl">${esc(t('Due this month'))}</span><span class="val">${dueMonth.length + dueWeek.length + dueToday.length}</span></div>
       <div class="kpi"><span class="lbl">${esc(t('My hours this week'))}</span><span class="val">${fmtHours(hoursWeek)}</span><span class="sub">${esc(t('of {n}h available', { n: S.me.weeklyHours || 40 }))}</span></div>
     </div>
+    ${requestsCard()}
     ${overdue.length ? `<div class="card" style="margin-bottom:16px;border-color:#f3b4b4"><div class="card-head"><h2 class="red">⚠ ${esc(t('Overdue'))}</h2><span class="count-badge red">${overdue.length}</span></div><div class="due-list">${overdue.map(item).join('')}</div></div>` : ''}
     <div class="due-cols">
       ${col(t('Due today'), dueToday, true)}
@@ -490,6 +538,7 @@ function viewHome(main) {
     </div>`;
   $$('#scope button', main).forEach((b) => b.addEventListener('click', () => { ui.homeScope = b.dataset.s; remember(); render(); }));
   $('#hLog', main).addEventListener('click', () => logTimeModal());
+  bindRequests(main);
   $$('[data-proj]', main).forEach((r) => r.addEventListener('click', () => { location.hash = `#/projects/${r.dataset.proj}`; }));
   bindTaskRows(main);
 }
@@ -589,7 +638,7 @@ function viewProject(main, id, tab) {
     <div class="page-head"><a href="#/projects" class="btn ghost icon" aria-label="${esc(t('Back'))}">←</a>
       <div class="grow"><h1><span style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${esc(p.color)};margin-right:8px"></span>${esc(p.name)} ${projectStatusTag(p.status)}</h1>
       <div class="subtitle">${teamTag(p.teamId)} · ${esc(t('Owner'))}: ${esc(byId('members', p.ownerId)?.name || '-')} · ${esc(fmtDate(p.startDate, true))} → <span class="${late ? 'red' : ''}">${esc(fmtDate(p.dueDate, true))} (${p.status === 'completed' ? esc(t('Completed')) : esc(relDue(p.dueDate))})</span></div></div>
-      ${mgr ? `<button class="btn" id="editProj">${esc(t('Edit'))}</button><button class="btn primary" id="addTask">+ ${esc(t('Add task'))}</button>` : ''}
+      ${mgr ? `<button class="btn" id="editProj">${esc(t('Edit'))}</button><button class="btn primary" id="addTask">+ ${esc(t('Add task'))}</button>` : C.canProposeTask(p) ? `<button class="btn primary" id="addTask">+ ${esc(t('Propose a task'))}</button>` : ''}
     </div>
     <div class="stat-strip">
       <div class="kpi"><span class="lbl">${esc(t('Progress'))}</span><span class="val">${C.projectProgress(p.id)}%</span></div>
@@ -771,10 +820,12 @@ function viewTasks(main) {
     return true;
   }).sort(sortTasks);
   const canCreate = projects().some((p) => C.canManageProject(p));
+  const canPropose = !canCreate && projects().some(C.canProposeTask);
   main.innerHTML = `
     <div class="page-head"><div class="grow"><h1>${esc(t('Tasks'))}</h1><div class="subtitle">${esc(t('{n} tasks', { n: list.length }))}</div></div>
       <div class="seg" id="tView"><button data-v="list" class="${f.view === 'list' ? 'on' : ''}">${esc(t('List'))}</button><button data-v="board" class="${f.view === 'board' ? 'on' : ''}">${esc(t('Board'))}</button></div>
-      ${canCreate ? `<button class="btn primary" id="newTask">+ ${esc(t('New task'))}</button>` : ''}</div>
+      ${canCreate || canPropose ? `<button class="btn primary" id="newTask">+ ${esc(canCreate ? t('New task') : t('Propose a task'))}</button>` : ''}</div>
+    ${requestsCard()}
     <div class="filters">
       <input type="search" data-f="q" placeholder="${esc(t('Search tasks'))}" value="${esc(f.q)}">
       <select data-f="who">${options([['', t('Everyone')], ['me', t('Assigned to me')], ...(C.myTeam() ? [['team', t('My team')]] : []), ['none', t('Unassigned')], ...activeMembers().map((m) => [m.id, m.name])], f.who)}</select>
@@ -807,6 +858,7 @@ function viewTasks(main) {
   }));
   $$('#tView button', main).forEach((b) => b.addEventListener('click', () => { f.view = b.dataset.v; remember(); render(); }));
   $('#newTask', main)?.addEventListener('click', () => newTaskModal({ projectId: f.project }));
+  bindRequests(main);
 }
 
 // =================================================================== TIME

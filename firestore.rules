@@ -195,13 +195,14 @@ service cloud.firestore {
       allow update: if stamped() && (isLeader() || (active() && old().by == me() && onlyChanged(['body', 'del', 'u'])));
     }
 
-    // ---------- whiteboard sticky notes: anyone in the team adds and moves notes; text and colour by the author or a manager
+    // ---------- whiteboard: one shared board. Everyone adds and moves notes; text and colour by the
+    // author, the Leader or a Supervisor
     match /notes/{nid} {
       allow read: if active();
-      allow create: if stamped() && (isLeader() || (active() && d().authorId == me() && myTeam() != null && d().teamId == myTeam()));
-      allow update: if stamped() && (isLeader() || (supOf(old().teamId) && d().teamId == old().teamId)
-        || (active() && old().authorId == me() && d().teamId == old().teamId && d().authorId == old().authorId)
-        || (active() && myTeam() != null && old().teamId == myTeam() && onlyChanged(['x', 'y', 'z', 'u'])));
+      allow create: if stamped() && (isLeader() || (active() && d().authorId == me()));
+      allow update: if stamped() && active() && (isLeader()
+        || ((isSup() || old().authorId == me()) && d().authorId == old().authorId)
+        || onlyChanged(['x', 'y', 'z', 'u']));
     }
 
     // ---------- pinned notices: Leader for everyone or a team, Supervisor for their own team

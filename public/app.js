@@ -545,7 +545,7 @@ function bindSubtasks(dr, tk) {
     modal({
       title: t('Edit subtask'),
       body: `<div class="form-grid"><label class="field full">${esc(t('Title'))}<input type="text" name="title" maxlength="200" value="${esc(x.title)}"></label>
-        <label class="field">${esc(t('Assignee'))}<select name="who">${options(C.assigneeIds(tk).map((id) => [id, memberName(id)]), x.assigneeId, { empty: t('No one') })}</select></label>
+        <label class="field">${esc(t('Assignee'))}<select name="who">${options([...new Set([...C.assigneeIds(tk), ...(x.assigneeId ? [x.assigneeId] : [])])].map((id) => [id, memberName(id)]), x.assigneeId, { empty: t('No one') })}</select></label>
         <label class="field">${esc(t('Due date'))}<input type="date" name="due" value="${esc(x.due || '')}"></label></div>`,
       onSubmit: async (fd) => {
         if (!(fd.title || '').trim()) throw new Error(t('Write a title.'));
@@ -558,11 +558,12 @@ function bindSubtasks(dr, tk) {
 // ---------- move a task to another project the person manages
 function moveTaskModal(tk) {
   const from = byId('projects', tk.projectId);
-  const targets = rows('projects').filter((p) => p.id !== tk.projectId && C.canManageProject(p))
+  // drafts are left out: their tasks are hidden from the people on them until the draft is published
+  const targets = rows('projects').filter((p) => p.id !== tk.projectId && !p.draft && C.canManageProject(p))
     .sort((a, b) => (a.status === 'completed') - (b.status === 'completed') || a.name.localeCompare(b.name));
   if (!targets.length) { toast(t('There is no other project you can move this task to.'), true); return; }
   const phaseSel = (pid) => options((byId('projects', pid)?.phases || []).map((x) => [x.id, x.name]), '', { empty: '-' });
-  const label = (p) => `${p.name}${p.draft ? ` (${t('Draft')})` : p.status === 'completed' ? ` (${t('Completed')})` : ''}`;
+  const label = (p) => `${p.name}${p.status === 'completed' ? ` (${t('Completed')})` : ''}`;
   modal({
     title: t('Move task'),
     body: `<p class="small muted" style="margin-top:0">${esc(t('"{task}" leaves {from}. Its assignees, subtasks, comments and logged time go with it.', { task: tk.title, from: from?.name || '-' }))}</p>

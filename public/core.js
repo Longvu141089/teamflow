@@ -426,7 +426,7 @@ export const canEditSubtasks = (tk) => !!tk && isApproved(tk) && (canManageTask(
 export async function moveTask(taskId, to, phaseId = null) {
   const b = writeBatch(db);
   b.set(doc(db, 'tasks', taskId), stamp({ projectId: to.id, teamId: to.teamId || null, phaseId: phaseId || null }), { merge: true });
-  rows('timelogs').filter((l) => l.taskId === taskId && l.projectId !== to.id && (isLeader() || (!!myTeam() && l.teamId === myTeam())))
+  rows('timelogs').filter((l) => l.taskId === taskId && l.projectId !== to.id)
     .forEach((l) => b.set(doc(db, 'timelogs', l.id), stamp({ projectId: to.id }), { merge: true }));
   await b.commit();
 }
@@ -461,7 +461,7 @@ export function notifications() {
           : { key: 'du' + tk.id, time: wkMs, icon: '⏰', text: t('Due this week: {title} ({date})', { title: tk.title, date: tk.dueDate.split('-').reverse().slice(0, 2).join('/') }), task: tk.id });
       }
     }
-    subtasksOf(tk).forEach((x) => {
+    if (!isDone(tk)) subtasksOf(tk).forEach((x) => {
       if (x.assigneeId !== me || x.done || !x.due || x.due > wkEnd) return;
       out.push(x.due < td
         ? { key: 'so' + tk.id + x.id, time: parse(addDays(x.due, 1)).getTime(), icon: '⚠️', text: t('Overdue subtask: {title} ({task})', { title: x.title, task: tk.title }), task: tk.id, red: true }

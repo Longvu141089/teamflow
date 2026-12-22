@@ -161,6 +161,10 @@ service cloud.firestore {
       // "edit time" is a Leader/Supervisor right; members can only remove their own entry within 24h
       allow update: if stamped() && (isLeader()
         || (supOf(old().teamId) && supOf(d().teamId))
+        // a task moved to another project by its Supervisor: its time entries follow it
+        || (isSup() && onlyChanged(['projectId', 'u']) && old().get('taskId', null) != null
+            && supOf(getAfter(/databases/$(database)/documents/tasks/$(old().taskId)).data.teamId)
+            && getAfter(/databases/$(database)/documents/tasks/$(old().taskId)).data.projectId == d().projectId)
         || (active() && old().memberId == me() && onlyChanged(['del', 'u']) && d().del == true
             && old().createdAt > request.time - duration.value(1, 'd')));
     }

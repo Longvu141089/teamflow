@@ -135,10 +135,19 @@ export async function loadSampleData(prog) {
     const two = SECOND[title];
     if (two) { ids.push(M[two[0]]); parts[M[two[0]]] = { hours: two[1], status: two[2], progress: two[3], completedAt: two[2] === 'done' ? day(comp ?? 0) : null }; }
     const top = ids.length > 1 ? C.rollUp(parts) : { status, progress, completedAt: comp == null ? null : day(comp) };
+    // a checklist of subtasks on a few tasks: [title, assignee (index in ids), day offset, done]
+    const SUBS = {
+      'Offline sync engine': [['Conflict rules', 0, -6, true], ['Local storage layer', 1, -2, true], ['Retry queue', 0, 2, false], ['Sync tests on slow network', 1, 5, false]],
+      'Database development': [['Tables and keys', 0, -10, true], ['Invoice indexes', 0, 1, false], ['Seed test data', 0, 3, false]],
+      'Login & profile pages': [['Login form', 0, -4, true], ['Forgot password flow', 0, 2, false]],
+    }[title];
+    const subtasks = {};
+    (SUBS || []).forEach(([st, who, off, done], k) => { subtasks[C.newId('tasks')] = { title: st, assigneeId: ids[who] || null, due: day(off), done, doneAt: done ? day(Math.min(off, 0)) : null, order: k + 1 }; });
     const id = B.set('tasks', null, {
       projectId: P[pk], teamId: T[teamOf[pk]], phaseId: PH[pk][ph], title, description: `${t('Sample task')}: ${title}`,
       assigneeIds: ids, parts, assigneeId: null, leadId: lead ? M[lead] : null, priority, startDate: day(s), dueDate: day(d),
       estHours: Object.values(parts).reduce((x, y) => x + y.hours, 0) || est, effort: eff, ...top, createdBy: S.me.id, createdAt: Date.now(),
+      ...(SUBS ? { subtasks } : {}),
     });
     tasksMade.push({ id, pk, a, s, d, status, comp, est, title });
   });

@@ -86,8 +86,8 @@ function startApp() {
   if (!started) {
     started = true;
     window.addEventListener('hashchange', render);
-    C.onData(() => { if (!$('#modal') && !document.activeElement?.matches?.('input,textarea,select')) render(); else pendingRender = true; refreshDrawer(); });
-    document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !$('#modal') && !document.activeElement?.matches?.('input,textarea,select')) { pendingRender = false; render(); } }, 50));
+    C.onData(() => { if (!$('#modal') && !document.activeElement?.matches?.('input:not([type=checkbox]):not([type=radio]),textarea,select')) render(); else pendingRender = true; refreshDrawer(); });
+    document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !$('#modal') && !document.activeElement?.matches?.('input:not([type=checkbox]):not([type=radio]),textarea,select')) { pendingRender = false; render(); } }, 50));
   }
   render();
 }
@@ -295,15 +295,22 @@ function doneLogModal(taskId) {
 }
 
 // =================================================================== shared task list (phase/group list like a sheet)
-const LIST_HEAD = () => `<div class="trow head"><div>${esc(t('Name'))}</div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
+const LIST_HEAD = () => `<div class="trow head"><div class="h-name">${esc(t('Name'))}<button class="sub-all" data-suball title="${esc(t('Show or hide the subtasks of every task'))}">${ui.subAll ? '⊟' : '⊞'} ${esc(ui.subAll ? t('Hide subtasks') : t('Show subtasks'))}</button></div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
+// "☑ 2/5" next to a task title when it has subtasks
+function subChip(tk) {
+  const sub = C.subtasksOf(tk);
+  return sub.length ? `<span class="sub-chip ${sub.every((x) => x.done) ? 'all' : ''}" title="${esc(t('Subtasks'))}">☑ ${sub.filter((x) => x.done).length}/${sub.length}</span>` : '';
+}
 function taskRow(tk, { showProject = false } = {}) {
   const dur = tk.startDate && tk.dueDate ? C.diffDays(tk.startDate, tk.dueDate) : '';
   const lead = byId('members', tk.leadId);
   const cs = C.comments(tk.id);
   const last = cs[cs.length - 1];
   const p = byId('projects', tk.projectId);
-  return `<div class="trow task" data-task="${esc(tk.id)}">
-    <div class="tname c-name">${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
+  const subs = C.isApproved(tk) ? C.subtasksOf(tk) : [];
+  const open = subs.length && subOpen(tk.id);
+  return `<div class="trow task ${subs.length ? 'has-sub' : ''} ${open ? 'sub-open' : ''}" data-task="${esc(tk.id)}">
+    <div class="tname c-name">${subs.length ? `<span class="sub-caret" aria-hidden="true">▶</span>` : '<span class="sub-caret none"></span>'}${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${subChip(tk)}${subs.length ? `<button class="open-task" data-opentask="${esc(tk.id)}" title="${esc(t('Open task details'))}" aria-label="${esc(t('Open task details'))}">↗</button>` : ''}${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
     <div class="c-pri">${flag(tk.priority)}</div>
     <div class="c-ass">${assigneeCell(tk)}</div>
     <div class="c-lead">${lead ? avatar(lead) : avatar(null)}</div>
@@ -313,12 +320,37 @@ function taskRow(tk, { showProject = false } = {}) {
     <div class="c-prog">${progress(C.isDone(tk) ? 100 : tk.progress)}</div>
     <div class="c-eff">${effort(tk.effort, C.canManageTask(tk) && !C.isAssigned(tk, C.S.me.id), tk.id)}</div>
     <div class="c-cmt"><span class="cmt">${commentIcon}${cs.length ? `<b>${cs.length}</b><span class="txt">${esc(last.body)}</span>` : ''}</span></div>
-  </div>`;
+  </div>${open ? subBranch(tk, subs) : ''}`;
+}
+// a task's subtasks drawn as branches under its row (open one task by clicking it, or all with the header button)
+const subOpen = (id) => (ui.subOpenMap?.[id] ?? !!ui.subAll);
+function subBranch(tk, subs) {
+  const edit = C.canEditSubtasks(tk), td = today();
+  return `<div class="sub-branch" data-branch="${esc(tk.id)}">${subs.map((x, i) => `<div class="trow sub ${x.done ? 'done' : ''} ${i === subs.length - 1 ? 'last' : ''}" data-subof="${esc(tk.id)}">
+      <div class="tname c-name"><span class="tree"></span><input type="checkbox" data-subtick="${esc(x.id)}" ${x.done ? 'checked' : ''} ${edit ? '' : 'disabled'} aria-label="${esc(t('Done'))}"><span class="t">${esc(x.title)}</span></div>
+      <div class="c-pri"></div>
+      <div class="c-ass">${x.assigneeId ? person(x.assigneeId) : `<span class="muted small">${esc(t('No one'))}</span>`}</div>
+      <div class="c-lead"></div><div class="c-start"></div>
+      <div class="c-due">${x.due ? `<span class="${!x.done && x.due < td ? 'red' : ''}">${esc(fmtDate(x.due))}</span>` : ''}</div>
+      <div class="c-dur"></div>
+      <div class="c-prog small ${x.done ? 'green' : 'muted'}" ${x.done && x.doneAt ? `title="${esc(fmtDate(x.doneAt))}"` : ''}>${x.done ? `✓ ${esc(t('Done'))}` : esc(t('Not done'))}</div>
+      <div class="c-eff"></div><div class="c-cmt"></div></div>`).join('')}</div>`;
 }
 function bindTaskRows(el) {
   $$('[data-task]', el).forEach((r) => r.addEventListener('click', (e) => {
     if (e.target.closest('[data-effort]')) return;
-    openTask(r.dataset.task);
+    const id = r.dataset.task;
+    // a task with subtasks opens or closes its branches; "Details" opens the task itself
+    if (r.classList.contains('has-sub') && !e.target.closest('[data-opentask]')) {
+      ui.subOpenMap = { ...(ui.subOpenMap || {}), [id]: !subOpen(id) }; remember(); render(); return;
+    }
+    openTask(id);
+  }));
+  $$('[data-suball]', el).forEach((b) => b.addEventListener('click', () => { ui.subAll = !ui.subAll; ui.subOpenMap = {}; remember(); render(); }));
+  $$('[data-subof]', el).forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('input')) openTask(r.dataset.subof); }));
+  $$('[data-subtick]', el).forEach((c) => c.addEventListener('change', async () => {
+    const tid = c.closest('[data-subof]').dataset.subof;
+    try { await C.updateSubtask(tid, c.dataset.subtick, { done: c.checked, doneAt: c.checked ? today() : null }); } catch (er) { c.checked = !c.checked; toast(errMsg(er), true); render(); }
   }));
   $$('[data-effort] span', el).forEach((s) => s.addEventListener('click', async (e) => {
     e.stopPropagation();
@@ -359,7 +391,11 @@ function openTask(id) {
 function refreshDrawer(force) {
   if (!S.openTask) return;
   if (!force && !$('#drawer')) return;
-  if (!force && document.activeElement && $('#drawer')?.contains(document.activeElement) && document.activeElement.matches('input,textarea,select')) return;
+  if (!force && document.activeElement && $('#drawer')?.contains(document.activeElement) && document.activeElement.matches('input,textarea,select')) {
+    // someone is typing in the drawer: leave the form alone, but keep the subtask list current
+    if (document.activeElement.closest('.subtasks')) redrawSubtasks($('#drawer .drawer'), S.openTask);
+    return;
+  }
   const tk = byId('tasks', S.openTask);
   if (!tk || tk.del) { closeDrawer(); return; }
   const p = byId('projects', tk.projectId);
@@ -409,7 +445,7 @@ function refreshDrawer(force) {
         <label class="field">${esc(t('Due date'))}<input type="date" id="dDue" value="${esc(tk.dueDate || '')}"></label>
         <label class="field">${esc(t('Estimated hours'))}<input type="number" id="dEst" min="0" step="0.5" value="${esc(tk.estHours || 0)}"></label>
         <label class="field">${esc(t('Effort rating'))}<span style="padding-top:6px">${effort(tk.effort, true, tk.id)}</span></label>
-        <label class="field full">${esc(t('Description'))}<textarea id="dDesc">${esc(tk.description || '')}</textarea></label>
+        <label class="field full">${esc(t('Description'))}<textarea id="dDesc" class="desc-area">${esc(tk.description || '')}</textarea></label>
         ` : `
         ${ids.length ? '' : `<div class="field">${esc(t('Assignee'))}<div>${person(null)}</div></div>`}
         <div class="field">${esc(t('Lead'))}<div>${person(tk.leadId)}</div></div>
@@ -417,9 +453,10 @@ function refreshDrawer(force) {
         <div class="field">${esc(t('Dates'))}<div>${esc(fmtDate(tk.startDate))} → ${dueCell(tk)}</div></div>
         <div class="field">${esc(t('Estimated hours'))}<div>${fmtHours(tk.estHours)}</div></div>
         <div class="field">${esc(t('Effort rating'))}<div>${effort(tk.effort)}</div></div>
-        <div class="field full">${esc(t('Description'))}<div class="notes-box">${esc(tk.description || '-')}</div></div>`}
+        <div class="field full">${esc(t('Description'))}<div class="notes-box desc-box">${esc(tk.description || '-')}</div></div>`}
       </div>
-      ${mgr ? `<div style="display:flex;gap:8px"><button class="btn primary" id="dSave">${esc(t('Save changes'))}</button><span style="flex:1"></span><button class="btn danger" id="dDel">${esc(t('Delete task'))}</button></div>` : ''}
+      ${mgr ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="dSave">${esc(t('Save changes'))}</button><button class="btn" id="dMove" title="${esc(t('Move this task to another project'))}">⇄ ${esc(t('Move to project'))}</button><span style="flex:1"></span><button class="btn danger" id="dDel">${esc(t('Delete task'))}</button></div>` : ''}
+      ${subtaskSection(tk)}
       <div>
         <div class="card-head"><h3 style="margin:0">${esc(t('Time'))}</h3><span class="muted small">${fmtHours(logged)} / ${fmtHours(tk.estHours)} ${esc(t('estimated'))}</span><span class="grow"></span>${canLog ? `<button class="btn sm" id="dLog">+ ${esc(t('Log time'))}</button>` : ''}</div>
         ${logs.length ? `<table class="tbl"><tbody>${logs.slice(0, 8).map((l) => `<tr><td class="nowrap">${esc(fmtDate(l.date))}</td><td>${person(l.memberId)}</td><td>${fmtHours(l.hours)}</td><td class="muted small">${esc(l.note || '')}</td></tr>`).join('')}</tbody></table>` : `<div class="muted small">${esc(t('No time logged yet.'))}</div>`}
@@ -468,6 +505,8 @@ function refreshDrawer(force) {
   });
   $('#dDel', dr)?.addEventListener('click', () => confirmBox(t('Delete this task?'), async () => { await C.remove('tasks', tk.id); closeDrawer(); }));
   $('#dLog', dr)?.addEventListener('click', () => logTimeModal({ taskId: tk.id }));
+  $('#dMove', dr)?.addEventListener('click', () => moveTaskModal(tk));
+  bindSubtasks(dr, tk);
   bindRequests(dr, mgr ? fields : null);
   $$('[data-withdraw]', dr).forEach((b) => b.addEventListener('click', closeDrawer));
   $('#dCmtBtn', dr)?.addEventListener('click', async () => {
@@ -479,6 +518,93 @@ function refreshDrawer(force) {
     } catch (e) { toast(errMsg(e), true); }
   });
   $$('[data-delc]', dr).forEach((a) => a.addEventListener('click', () => C.remove('comments', a.dataset.delc).catch((e) => toast(errMsg(e), true))));
+}
+// ---------- subtasks: small checklist items inside a task (hours stay on the task itself)
+function subtaskSection(tk) {
+  if (!C.isApproved(tk)) return '';
+  const list = C.subtasksOf(tk), edit = C.canEditSubtasks(tk);
+  if (!list.length && !edit) return '';
+  const td = today(), done = list.filter((x) => x.done).length;
+  const ids = C.assigneeIds(tk);
+  return `<div class="subtasks">
+    <div class="card-head"><h3 style="margin:0">${esc(t('Subtasks'))}</h3>${list.length ? `<span class="muted small">${done}/${list.length} ${esc(t('done'))}</span>` : ''}</div>
+    ${list.length ? `<div style="margin-bottom:8px">${progress(Math.round(done / list.length * 100))}</div>` : ''}
+    ${list.map((x) => `<div class="sub-row ${x.done ? 'done' : ''}">
+      <input type="checkbox" data-subdone="${esc(x.id)}" ${x.done ? 'checked' : ''} ${edit ? '' : 'disabled'} aria-label="${esc(t('Done'))}">
+      <span class="sub-t ${edit ? 'link' : ''}" ${edit ? `data-subedit="${esc(x.id)}"` : ''}>${esc(x.title)}</span>
+      ${x.assigneeId ? avatar(byId('members', x.assigneeId)) : ''}
+      ${x.due ? `<span class="small nowrap ${!x.done && x.due < td ? 'red' : 'muted'}">${esc(fmtDate(x.due, true))}</span>` : ''}
+      ${edit ? `<button class="sbtn" data-subdel="${esc(x.id)}" title="${esc(t('Delete'))}">✕</button>` : ''}</div>`).join('')}
+    ${edit ? `<div class="sub-add"><input type="text" id="subTitle" maxlength="200" placeholder="${esc(t('Add a subtask...'))}">
+      <select id="subWho" title="${esc(t('Assignee'))}">${options(ids.map((id) => [id, memberName(id)]), '', { empty: t('No one') })}</select>
+      <input type="date" id="subDue" title="${esc(t('Due date'))}" value="${esc(tk.dueDate || '')}">
+      <button class="btn sm primary" id="subAdd">+ ${esc(t('Add'))}</button></div>` : ''}
+  </div>`;
+}
+// redraw only the subtask list (the rest of the drawer may hold unsaved edits); keeps what is typed in the add row
+function redrawSubtasks(dr, taskId) {
+  const box = dr && $('.subtasks', dr), fresh = byId('tasks', taskId);
+  if (!box || !fresh) return;
+  const keep = ['subTitle', 'subWho', 'subDue'].map((id) => [id, $('#' + id, dr)?.value]);
+  const focus = document.activeElement?.id;
+  box.outerHTML = subtaskSection(fresh);
+  keep.forEach(([id, v]) => { const el = $('#' + id, dr); if (el && v != null) el.value = v; });
+  bindSubtasks(dr, fresh);
+  if (focus && $('#' + focus, dr)) $('#' + focus, dr).focus();
+}
+function bindSubtasks(dr, tk) {
+  const put = async (ch) => { try { await C.save('tasks', tk.id, { subtasks: ch }); redrawSubtasks(dr, tk.id); } catch (e) { toast(errMsg(e), true); } };
+  const add = () => {
+    const title = $('#subTitle', dr).value.trim();
+    if (!title) { $('#subTitle', dr).focus(); return; }
+    if (C.subtasksOf(tk).length >= 50) { toast(t('A task can have at most 50 subtasks.'), true); return; }
+    $('#subTitle', dr).value = '';
+    $('#subTitle', dr).focus(); // ready for the next one
+    put({ [C.newId('tasks')]: { title, assigneeId: $('#subWho', dr).value || null, due: $('#subDue', dr).value || null, done: false, doneAt: null, order: Date.now() } });
+  };
+  $('#subAdd', dr)?.addEventListener('click', add);
+  $('#subTitle', dr)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  const putOne = async (sid, ch) => { try { await C.updateSubtask(tk.id, sid, ch); redrawSubtasks(dr, tk.id); } catch (e) { toast(errMsg(e), true); redrawSubtasks(dr, tk.id); } };
+  $$('[data-subdone]', dr).forEach((c) => c.addEventListener('change', () => putOne(c.dataset.subdone, { done: c.checked, doneAt: c.checked ? today() : null })));
+  $$('[data-subdel]', dr).forEach((b) => b.addEventListener('click', () => put({ [b.dataset.subdel]: C.deleteField() })));
+  $$('[data-subedit]', dr).forEach((el) => el.addEventListener('click', () => {
+    const x = C.subtasksOf(tk).find((y) => y.id === el.dataset.subedit);
+    if (!x) return;
+    modal({
+      title: t('Edit subtask'),
+      body: `<div class="form-grid"><label class="field full">${esc(t('Title'))}<input type="text" name="title" maxlength="200" value="${esc(x.title)}"></label>
+        <label class="field">${esc(t('Assignee'))}<select name="who">${options([...new Set([...C.assigneeIds(tk), ...(x.assigneeId ? [x.assigneeId] : [])])].map((id) => [id, memberName(id)]), x.assigneeId, { empty: t('No one') })}</select></label>
+        <label class="field">${esc(t('Due date'))}<input type="date" name="due" value="${esc(x.due || '')}"></label></div>`,
+      onSubmit: async (fd) => {
+        if (!(fd.title || '').trim()) throw new Error(t('Write a title.'));
+        await C.updateSubtask(tk.id, x.id, { title: fd.title.trim(), assigneeId: fd.who || null, due: fd.due || null });
+        redrawSubtasks(dr, tk.id);
+      },
+    });
+  }));
+}
+// ---------- move a task to another project the person manages
+function moveTaskModal(tk) {
+  const from = byId('projects', tk.projectId);
+  // drafts are left out: their tasks are hidden from the people on them until the draft is published
+  const targets = rows('projects').filter((p) => p.id !== tk.projectId && !p.draft && C.canManageProject(p))
+    .sort((a, b) => (a.status === 'completed') - (b.status === 'completed') || a.name.localeCompare(b.name));
+  if (!targets.length) { toast(t('There is no other project you can move this task to.'), true); return; }
+  const phaseSel = (pid) => options((byId('projects', pid)?.phases || []).map((x) => [x.id, x.name]), '', { empty: '-' });
+  const label = (p) => `${p.name}${p.status === 'completed' ? ` (${t('Completed')})` : ''}`;
+  modal({
+    title: t('Move task'),
+    body: `<p class="small muted" style="margin-top:0">${esc(t('"{task}" leaves {from}. Its assignees, subtasks, comments and logged time go with it.', { task: tk.title, from: from?.name || '-' }))}</p>
+      <div class="form-grid"><label class="field full">${esc(t('Move to project'))}<select name="pid">${options(targets.map((p) => [p.id, label(p)]), targets[0].id)}</select></label>
+      <label class="field full">${esc(t('Phase'))}<select name="phase" id="mvPhase">${phaseSel(targets[0].id)}</select></label></div>`,
+    submit: t('Move'),
+    onOpen: (f) => $('[name=pid]', f).addEventListener('change', (e) => { $('#mvPhase', f).innerHTML = phaseSel(e.target.value); }),
+    onSubmit: async (fd) => {
+      const to = byId('projects', fd.pid);
+      await C.moveTask(tk.id, to, fd.phase || null);
+      toast(t('Task moved to {name}.', { name: to.name }));
+    },
+  });
 }
 // tk may be a task or one person's part (both carry status/progress)
 function statusChanges(tk, status) {
@@ -510,7 +636,7 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
       <label class="field">${esc(t('Estimated hours'))}<input type="number" name="estHours" id="ntEst" min="0" step="0.5" value="8"></label>
       <label class="field">${esc(t('Start date'))}<input type="date" name="startDate" value="${today()}"></label>
       <label class="field">${esc(t('Due date'))}<input type="date" name="dueDate" value="${addDays(today(), 7)}"></label>
-      <label class="field full">${esc(t('Description'))}<textarea name="description"></textarea></label>
+      <label class="field full">${esc(t('Description'))}<textarea name="description" class="desc-area"></textarea></label>
     </div>`,
     submit: propose ? t('Send for approval') : t('Create task'),
     onOpen: (f) => {
@@ -696,7 +822,8 @@ function viewProjects(main, r) {
   if (r.a) return viewProject(main, r.a, r.b || 'list');
   const st = ui.pStatus || 'open', tm = ui.pTeam || '', q = (ui.pQ || '').toLowerCase(), mode = ui.pMode || 'cards';
   let list = projects().filter((p) => (st === 'open' ? p.status !== 'completed' : !st || p.status === st) && (!tm || p.teamId === tm) && (!q || p.name.toLowerCase().includes(q) || (p.code || '').toLowerCase().includes(q)));
-  list.sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+  list = orderProjects(list);
+  const custom = (S.me.projOrder || []).length > 0;
   const canCreate = C.isLeader() || (C.isSup() && C.myTeam());
   const drafts = C.draftProjects().filter((p) => !tm || p.teamId === tm);
   main.innerHTML = `
@@ -704,6 +831,7 @@ function viewProjects(main, r) {
       <div class="seg" id="pMode"><button data-m="cards" class="${mode === 'cards' ? 'on' : ''}">${esc(t('Cards'))}</button><button data-m="timeline" class="${mode === 'timeline' ? 'on' : ''}">${esc(t('Timeline'))}</button></div>
       ${canCreate ? `<button class="btn primary" id="newProj">+ ${esc(t('New project'))}</button>` : ''}</div>
     <div class="filters">
+      ${mode === 'cards' ? `<span class="small muted" style="align-self:center">↕ ${esc(t('Drag cards to put them in your own order.'))}</span>${custom ? `<button class="btn sm" id="pOrderReset" title="${esc(t('Go back to sorting by deadline'))}">${esc(t('Sort by deadline'))}</button>` : ''}` : ''}
       <input type="search" id="pQ" placeholder="${esc(t('Search projects'))}" value="${esc(ui.pQ || '')}">
       <select id="pStatus">${options([['open', t('All open')], ['', t('All statuses')], ...PROJECT_STATUSES.map((s) => [s, projectStatusLabel(s)])], st)}</select>
       <select id="pTeam">${options(teams().map((x) => [x.id, x.name]), tm, { empty: t('All teams') })}</select>
@@ -716,14 +844,74 @@ function viewProjects(main, r) {
     renderGantt(body, [{ key: 'all', label: t('Projects'), color: '#111418', items: list.map((p) => ({ id: p.id, label: p.name, start: p.startDate, end: p.dueDate, progress: C.projectProgress(p.id), color: p.color, overdue: p.status !== 'completed' && p.dueDate && p.dueDate < today() })) }],
       (id) => { location.hash = `#/projects/${id}`; });
   } else {
-    body.innerHTML = list.length ? `<div class="proj-grid">${list.map(projectCard).join('')}</div>` : `<div class="card empty">${esc(t('No projects match.'))}</div>`;
-    $$('[data-proj]', body).forEach((c) => c.addEventListener('click', () => { location.hash = `#/projects/${c.dataset.proj}`; }));
+    body.innerHTML = list.length ? `<div class="proj-grid" id="pGrid">${list.map(projectCard).join('')}</div>` : `<div class="card empty">${esc(t('No projects match.'))}</div>`;
+    $$('[data-proj]', body).forEach((c) => c.addEventListener('click', () => { if (!c.dataset.dragged) location.hash = `#/projects/${c.dataset.proj}`; }));
+    if (list.length) sortableCards($('#pGrid', body), list.map((p) => p.id));
   }
   $('#pQ', main).addEventListener('input', (e) => { ui.pQ = e.target.value; remember(); clearTimeout(viewProjects.tm); viewProjects.tm = setTimeout(() => { render(); $('#pQ')?.focus(); const el = $('#pQ'); if (el) el.selectionStart = el.value.length; }, 250); });
   $('#pStatus', main).addEventListener('change', (e) => { ui.pStatus = e.target.value; remember(); render(); });
   $('#pTeam', main).addEventListener('change', (e) => { ui.pTeam = e.target.value; remember(); render(); });
   $$('#pMode button', main).forEach((b) => b.addEventListener('click', () => { ui.pMode = b.dataset.m; remember(); render(); }));
   $('#newProj', main)?.addEventListener('click', () => projectModal());
+  $('#pOrderReset', main)?.addEventListener('click', async () => { try { await C.save('members', S.me.id, { projOrder: [] }); } catch (e) { toast(errMsg(e), true); } });
+}
+// each person keeps their own order of project cards (members.projOrder); projects not placed yet follow, by deadline
+function orderProjects(list) {
+  const rank = new Map((S.me.projOrder || []).map((id, i) => [id, i]));
+  return [...list].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id) : Infinity, rb = rank.has(b.id) ? rank.get(b.id) : Infinity;
+    return ra !== rb ? ra - rb : (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
+  });
+}
+// drag project cards to reorder them: mouse starts after a small move, touch after a short press
+function sortableCards(grid, shownIds) {
+  $$('.pcard', grid).forEach((card) => {
+    card.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || e.target.closest('a,button,input,select')) return;
+      const sx = e.clientX, sy = e.clientY, touch = e.pointerType !== 'mouse';
+      let active = false, timer = null;
+      delete card.dataset.dragged;
+      const start = () => {
+        active = true; S.dragging = true; card.classList.add('dragging'); grid.classList.add('sorting');
+      };
+      const noScroll = (ev) => { if (active) ev.preventDefault(); };
+      const move = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        if (!active) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+          if (touch) { cleanup(); return; } // a touch that moves before the press is long enough scrolls the page
+          start();
+        }
+        const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.pcard');
+        if (!over || over === card || over.parentElement !== grid) return;
+        const r = over.getBoundingClientRect();
+        const after = r.width > r.height * 1.5 ? ev.clientY > r.top + r.height / 2 : ev.clientX > r.left + r.width / 2 || ev.clientY > r.bottom;
+        grid.insertBefore(card, after ? over.nextSibling : over);
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+        document.removeEventListener('touchmove', noScroll);
+      };
+      const up = async (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        cleanup();
+        if (!active) return;
+        card.classList.remove('dragging'); grid.classList.remove('sorting'); S.dragging = false;
+        card.dataset.dragged = '1'; setTimeout(() => { delete card.dataset.dragged; }, 50); // swallow the click that ends the drag
+        const now = $$('.pcard', grid).map((c) => c.dataset.proj);
+        if (now.join() === shownIds.join()) return;
+        // the cards on screen may be filtered: keep every other project where it was and refill the shown slots
+        const all = orderProjects(projects()).map((p) => p.id), shown = new Set(now);
+        let k = 0;
+        const order = all.map((id) => (shown.has(id) ? now[k++] : id));
+        try { await C.save('members', S.me.id, { projOrder: order.slice(0, 500) }); } catch (er) { toast(errMsg(er), true); render(); }
+      };
+      // listen on the window: moving the card in the page would drop a pointer capture
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+      if (touch) { document.addEventListener('touchmove', noScroll, { passive: false }); timer = setTimeout(start, 350); }
+    });
+  });
 }
 function projectCard(p) {
   const ts = C.projectTasks(p.id);
@@ -1711,30 +1899,35 @@ function reportModal(memberId, week) {
   });
 }
 
-// =================================================================== WHITEBOARD (sticky notes per team)
+// =================================================================== WHITEBOARD (one shared sticky-note board for everyone)
 const NOTE_COLORS = { yellow: '#fff3a3', pink: '#ffd1e3', green: '#c9f2c7', blue: '#cfe7ff', orange: '#ffd8a8', purple: '#e3d5ff' };
 function viewBoard(main) {
-  const team = C.isLeader() ? (ui.bTeam || C.myTeam() || teams()[0]?.id || '') : C.myTeam();
-  if (!team) { main.innerHTML = `<div class="page-head"><h1>${esc(t('Whiteboard'))}</h1></div><div class="card empty">${esc(t('You are not in a team yet, so there is no team whiteboard to show.'))}</div>`; return; }
-  const notes = rows('notes').filter((n) => n.teamId === team).sort((a, b) => (a.z || 0) - (b.z || 0));
-  const canEdit = (n) => n.authorId === S.me.id || C.canManageTeam(n.teamId);
+  const notes = rows('notes').sort((a, b) => (a.z || 0) - (b.z || 0));
+  // notes from the former team boards can sit on the same spot: fan them out a little so none is hidden
+  const placed = [];
+  const at = (n) => {
+    let x = Number(n.x) || 0, y = Number(n.y) || 0;
+    while (placed.some((q) => Math.abs(q.x - x) < 0.02 && Math.abs(q.y - y) < 0.03)) { x = Math.min(x + 0.03, 0.85); y = Math.min(y + 0.05, 0.75); if (x >= 0.85 && y >= 0.75) break; }
+    placed.push({ x, y });
+    return { x, y };
+  };
+  // the author changes text and colour; the Leader and Supervisors can tidy up any note
+  const canEdit = (n) => n.authorId === S.me.id || C.isManager();
   main.innerHTML = `
-    <div class="page-head"><div class="grow"><h1>${esc(t('Whiteboard'))}</h1><div class="subtitle">${esc(t('Sticky notes for the team: ideas, reminders, things to share. Drag a note to move it.'))}</div></div>
-      ${C.isLeader() ? `<select id="bTeam" style="width:auto">${options(teams().map((x) => [x.id, x.name]), team)}</select>` : teamTag(team)}
+    <div class="page-head"><div class="grow"><h1>${esc(t('Whiteboard'))}</h1><div class="subtitle">${esc(t('A shared board for everyone: ideas, reminders, things to share. Drag a note to move it.'))}</div></div>
       <button class="btn primary" id="bAdd">+ ${esc(t('Add a note'))}</button></div>
-    <div class="board" id="board">${notes.map((n, i) => `<div class="sticky" data-note="${esc(n.id)}" style="left:${(Number(n.x) || 0) * 100}%;top:${(Number(n.y) || 0) * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
+    <div class="board" id="board">${notes.map((n, i) => { const q = at(n); return `<div class="sticky" data-note="${esc(n.id)}" style="left:${q.x * 100}%;top:${q.y * 100}%;--bg:${NOTE_COLORS[n.color] || NOTE_COLORS.yellow};--rot:${Number(n.rot) || 0}deg;z-index:${i + 1}">
         <div class="sticky-text">${esc(n.text)}</div>
         <div class="sticky-foot">${avatar(byId('members', n.authorId))}<span class="small">${esc((memberName(n.authorId) || '').split(' ').slice(-1)[0])}</span><span class="grow"></span>
-          ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`).join('')}
+          ${canEdit(n) ? `<button class="sbtn" data-nedit="${esc(n.id)}" title="${esc(t('Edit'))}">✎</button><button class="sbtn" data-ndel="${esc(n.id)}" title="${esc(t('Delete'))}">🗑</button>` : ''}</div></div>`; }).join('')}
       ${notes.length ? '' : `<div class="board-empty">🗒️ ${esc(t('No notes yet. Add the first one!'))}</div>`}</div>`;
-  $('#bTeam', main)?.addEventListener('change', (e) => { ui.bTeam = e.target.value; remember(); render(); });
-  $('#bAdd', main).addEventListener('click', () => noteModal(null, team));
-  $$('[data-nedit]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); noteModal(byId('notes', b.dataset.nedit), team); }));
+  $('#bAdd', main).addEventListener('click', () => noteModal(null));
+  $$('[data-nedit]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); noteModal(byId('notes', b.dataset.nedit)); }));
   $$('[data-ndel]', main).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); confirmBox(t('Delete this note?'), () => C.remove('notes', b.dataset.ndel)); }));
   // drag to move (mouse and touch); position is saved as a share of the board so it fits any screen
   const board = $('#board', main);
   $$('.sticky', board).forEach((el) => {
-    el.addEventListener('dblclick', () => { const n = byId('notes', el.dataset.note); if (n && canEdit(n)) noteModal(n, team); });
+    el.addEventListener('dblclick', () => { const n = byId('notes', el.dataset.note); if (n && canEdit(n)) noteModal(n); });
     el.addEventListener('pointerdown', (e) => {
       if (e.target.closest('button') || e.button > 0) return;
       const br = board.getBoundingClientRect(), r = el.getBoundingClientRect();
@@ -1755,7 +1948,7 @@ function viewBoard(main) {
     });
   });
 }
-function noteModal(n, team) {
+function noteModal(n) {
   const color = n?.color || 'yellow';
   modal({
     title: n ? t('Edit note') : t('Add a note'),
@@ -1768,11 +1961,11 @@ function noteModal(n, team) {
       if (n) await C.save('notes', n.id, { text: fd.text.trim(), color: fd.color || 'yellow' });
       else {
         // first free spot on a 5 x 3 grid (or a slightly shifted one when the board is full)
-        const taken = rows('notes').filter((x) => x.teamId === team);
+        const taken = rows('notes');
         const slots = [...Array(15)].map((_, i) => ({ x: 0.03 + (i % 5) * 0.19, y: 0.04 + Math.floor(i / 5) * 0.31 }));
         const free = slots.find((sl) => !taken.some((x) => Math.abs((Number(x.x) || 0) - sl.x) < 0.13 && Math.abs((Number(x.y) || 0) - sl.y) < 0.22));
         const spot = free || { x: 0.05 + Math.random() * 0.7, y: 0.05 + Math.random() * 0.6 };
-        await C.save('notes', null, { teamId: team, text: fd.text.trim(), color: fd.color || 'yellow', x: spot.x, y: spot.y, rot: Math.round((Math.random() * 4 - 2) * 10) / 10, z: Date.now(), authorId: S.me.id, createdAt: Date.now() });
+        await C.save('notes', null, { teamId: C.myTeam() || null, text: fd.text.trim(), color: fd.color || 'yellow', x: spot.x, y: spot.y, rot: Math.round((Math.random() * 4 - 2) * 10) / 10, z: Date.now(), authorId: S.me.id, createdAt: Date.now() });
       }
     },
   });

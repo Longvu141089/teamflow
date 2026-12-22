@@ -296,6 +296,11 @@ function doneLogModal(taskId) {
 
 // =================================================================== shared task list (phase/group list like a sheet)
 const LIST_HEAD = () => `<div class="trow head"><div>${esc(t('Name'))}</div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
+// "☑ 2/5" next to a task title when it has subtasks
+function subChip(tk) {
+  const sub = C.subtasksOf(tk);
+  return sub.length ? `<span class="sub-chip ${sub.every((x) => x.done) ? 'all' : ''}" title="${esc(t('Subtasks'))}">☑ ${sub.filter((x) => x.done).length}/${sub.length}</span>` : '';
+}
 function taskRow(tk, { showProject = false } = {}) {
   const dur = tk.startDate && tk.dueDate ? C.diffDays(tk.startDate, tk.dueDate) : '';
   const lead = byId('members', tk.leadId);
@@ -303,7 +308,7 @@ function taskRow(tk, { showProject = false } = {}) {
   const last = cs[cs.length - 1];
   const p = byId('projects', tk.projectId);
   return `<div class="trow task" data-task="${esc(tk.id)}">
-    <div class="tname c-name">${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
+    <div class="tname c-name">${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${subChip(tk)}${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
     <div class="c-pri">${flag(tk.priority)}</div>
     <div class="c-ass">${assigneeCell(tk)}</div>
     <div class="c-lead">${lead ? avatar(lead) : avatar(null)}</div>
@@ -359,7 +364,11 @@ function openTask(id) {
 function refreshDrawer(force) {
   if (!S.openTask) return;
   if (!force && !$('#drawer')) return;
-  if (!force && document.activeElement && $('#drawer')?.contains(document.activeElement) && document.activeElement.matches('input,textarea,select')) return;
+  if (!force && document.activeElement && $('#drawer')?.contains(document.activeElement) && document.activeElement.matches('input,textarea,select')) {
+    // someone is typing in the drawer: leave the form alone, but keep the subtask list current
+    if (document.activeElement.closest('.subtasks')) redrawSubtasks($('#drawer .drawer'), S.openTask);
+    return;
+  }
   const tk = byId('tasks', S.openTask);
   if (!tk || tk.del) { closeDrawer(); return; }
   const p = byId('projects', tk.projectId);
@@ -409,7 +418,7 @@ function refreshDrawer(force) {
         <label class="field">${esc(t('Due date'))}<input type="date" id="dDue" value="${esc(tk.dueDate || '')}"></label>
         <label class="field">${esc(t('Estimated hours'))}<input type="number" id="dEst" min="0" step="0.5" value="${esc(tk.estHours || 0)}"></label>
         <label class="field">${esc(t('Effort rating'))}<span style="padding-top:6px">${effort(tk.effort, true, tk.id)}</span></label>
-        <label class="field full">${esc(t('Description'))}<textarea id="dDesc">${esc(tk.description || '')}</textarea></label>
+        <label class="field full">${esc(t('Description'))}<textarea id="dDesc" class="desc-area">${esc(tk.description || '')}</textarea></label>
         ` : `
         ${ids.length ? '' : `<div class="field">${esc(t('Assignee'))}<div>${person(null)}</div></div>`}
         <div class="field">${esc(t('Lead'))}<div>${person(tk.leadId)}</div></div>
@@ -417,9 +426,10 @@ function refreshDrawer(force) {
         <div class="field">${esc(t('Dates'))}<div>${esc(fmtDate(tk.startDate))} → ${dueCell(tk)}</div></div>
         <div class="field">${esc(t('Estimated hours'))}<div>${fmtHours(tk.estHours)}</div></div>
         <div class="field">${esc(t('Effort rating'))}<div>${effort(tk.effort)}</div></div>
-        <div class="field full">${esc(t('Description'))}<div class="notes-box">${esc(tk.description || '-')}</div></div>`}
+        <div class="field full">${esc(t('Description'))}<div class="notes-box desc-box">${esc(tk.description || '-')}</div></div>`}
       </div>
-      ${mgr ? `<div style="display:flex;gap:8px"><button class="btn primary" id="dSave">${esc(t('Save changes'))}</button><span style="flex:1"></span><button class="btn danger" id="dDel">${esc(t('Delete task'))}</button></div>` : ''}
+      ${mgr ? `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="dSave">${esc(t('Save changes'))}</button><button class="btn" id="dMove" title="${esc(t('Move this task to another project'))}">⇄ ${esc(t('Move to project'))}</button><span style="flex:1"></span><button class="btn danger" id="dDel">${esc(t('Delete task'))}</button></div>` : ''}
+      ${subtaskSection(tk)}
       <div>
         <div class="card-head"><h3 style="margin:0">${esc(t('Time'))}</h3><span class="muted small">${fmtHours(logged)} / ${fmtHours(tk.estHours)} ${esc(t('estimated'))}</span><span class="grow"></span>${canLog ? `<button class="btn sm" id="dLog">+ ${esc(t('Log time'))}</button>` : ''}</div>
         ${logs.length ? `<table class="tbl"><tbody>${logs.slice(0, 8).map((l) => `<tr><td class="nowrap">${esc(fmtDate(l.date))}</td><td>${person(l.memberId)}</td><td>${fmtHours(l.hours)}</td><td class="muted small">${esc(l.note || '')}</td></tr>`).join('')}</tbody></table>` : `<div class="muted small">${esc(t('No time logged yet.'))}</div>`}
@@ -468,6 +478,8 @@ function refreshDrawer(force) {
   });
   $('#dDel', dr)?.addEventListener('click', () => confirmBox(t('Delete this task?'), async () => { await C.remove('tasks', tk.id); closeDrawer(); }));
   $('#dLog', dr)?.addEventListener('click', () => logTimeModal({ taskId: tk.id }));
+  $('#dMove', dr)?.addEventListener('click', () => moveTaskModal(tk));
+  bindSubtasks(dr, tk);
   bindRequests(dr, mgr ? fields : null);
   $$('[data-withdraw]', dr).forEach((b) => b.addEventListener('click', closeDrawer));
   $('#dCmtBtn', dr)?.addEventListener('click', async () => {
@@ -479,6 +491,91 @@ function refreshDrawer(force) {
     } catch (e) { toast(errMsg(e), true); }
   });
   $$('[data-delc]', dr).forEach((a) => a.addEventListener('click', () => C.remove('comments', a.dataset.delc).catch((e) => toast(errMsg(e), true))));
+}
+// ---------- subtasks: small checklist items inside a task (hours stay on the task itself)
+function subtaskSection(tk) {
+  if (!C.isApproved(tk)) return '';
+  const list = C.subtasksOf(tk), edit = C.canEditSubtasks(tk);
+  if (!list.length && !edit) return '';
+  const td = today(), done = list.filter((x) => x.done).length;
+  const ids = C.assigneeIds(tk);
+  return `<div class="subtasks">
+    <div class="card-head"><h3 style="margin:0">${esc(t('Subtasks'))}</h3>${list.length ? `<span class="muted small">${done}/${list.length} ${esc(t('done'))}</span>` : ''}</div>
+    ${list.length ? `<div style="margin-bottom:8px">${progress(Math.round(done / list.length * 100))}</div>` : ''}
+    ${list.map((x) => `<div class="sub-row ${x.done ? 'done' : ''}">
+      <input type="checkbox" data-subdone="${esc(x.id)}" ${x.done ? 'checked' : ''} ${edit ? '' : 'disabled'} aria-label="${esc(t('Done'))}">
+      <span class="sub-t ${edit ? 'link' : ''}" ${edit ? `data-subedit="${esc(x.id)}"` : ''}>${esc(x.title)}</span>
+      ${x.assigneeId ? avatar(byId('members', x.assigneeId)) : ''}
+      ${x.due ? `<span class="small nowrap ${!x.done && x.due < td ? 'red' : 'muted'}">${esc(fmtDate(x.due, true))}</span>` : ''}
+      ${edit ? `<button class="sbtn" data-subdel="${esc(x.id)}" title="${esc(t('Delete'))}">✕</button>` : ''}</div>`).join('')}
+    ${edit ? `<div class="sub-add"><input type="text" id="subTitle" maxlength="200" placeholder="${esc(t('Add a subtask...'))}">
+      <select id="subWho" title="${esc(t('Assignee'))}">${options(ids.map((id) => [id, memberName(id)]), '', { empty: t('No one') })}</select>
+      <input type="date" id="subDue" title="${esc(t('Due date'))}" value="${esc(tk.dueDate || '')}">
+      <button class="btn sm primary" id="subAdd">+ ${esc(t('Add'))}</button></div>` : ''}
+  </div>`;
+}
+// redraw only the subtask list (the rest of the drawer may hold unsaved edits); keeps what is typed in the add row
+function redrawSubtasks(dr, taskId) {
+  const box = dr && $('.subtasks', dr), fresh = byId('tasks', taskId);
+  if (!box || !fresh) return;
+  const keep = ['subTitle', 'subWho', 'subDue'].map((id) => [id, $('#' + id, dr)?.value]);
+  const focus = document.activeElement?.id;
+  box.outerHTML = subtaskSection(fresh);
+  keep.forEach(([id, v]) => { const el = $('#' + id, dr); if (el && v != null) el.value = v; });
+  bindSubtasks(dr, fresh);
+  if (focus && $('#' + focus, dr)) $('#' + focus, dr).focus();
+}
+function bindSubtasks(dr, tk) {
+  const put = async (ch) => { try { await C.save('tasks', tk.id, { subtasks: ch }); redrawSubtasks(dr, tk.id); } catch (e) { toast(errMsg(e), true); } };
+  const add = () => {
+    const title = $('#subTitle', dr).value.trim();
+    if (!title) { $('#subTitle', dr).focus(); return; }
+    if (C.subtasksOf(tk).length >= 50) { toast(t('A task can have at most 50 subtasks.'), true); return; }
+    $('#subTitle', dr).value = '';
+    $('#subTitle', dr).focus(); // ready for the next one
+    put({ [C.newId('tasks')]: { title, assigneeId: $('#subWho', dr).value || null, due: $('#subDue', dr).value || null, done: false, doneAt: null, order: Date.now() } });
+  };
+  $('#subAdd', dr)?.addEventListener('click', add);
+  $('#subTitle', dr)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  $$('[data-subdone]', dr).forEach((c) => c.addEventListener('change', () => put({ [c.dataset.subdone]: { done: c.checked, doneAt: c.checked ? today() : null } })));
+  $$('[data-subdel]', dr).forEach((b) => b.addEventListener('click', () => put({ [b.dataset.subdel]: C.deleteField() })));
+  $$('[data-subedit]', dr).forEach((el) => el.addEventListener('click', () => {
+    const x = C.subtasksOf(tk).find((y) => y.id === el.dataset.subedit);
+    if (!x) return;
+    modal({
+      title: t('Edit subtask'),
+      body: `<div class="form-grid"><label class="field full">${esc(t('Title'))}<input type="text" name="title" maxlength="200" value="${esc(x.title)}"></label>
+        <label class="field">${esc(t('Assignee'))}<select name="who">${options(C.assigneeIds(tk).map((id) => [id, memberName(id)]), x.assigneeId, { empty: t('No one') })}</select></label>
+        <label class="field">${esc(t('Due date'))}<input type="date" name="due" value="${esc(x.due || '')}"></label></div>`,
+      onSubmit: async (fd) => {
+        if (!(fd.title || '').trim()) throw new Error(t('Write a title.'));
+        await C.save('tasks', tk.id, { subtasks: { [x.id]: { title: fd.title.trim(), assigneeId: fd.who || null, due: fd.due || null } } });
+        redrawSubtasks(dr, tk.id);
+      },
+    });
+  }));
+}
+// ---------- move a task to another project the person manages
+function moveTaskModal(tk) {
+  const from = byId('projects', tk.projectId);
+  const targets = rows('projects').filter((p) => p.id !== tk.projectId && C.canManageProject(p))
+    .sort((a, b) => (a.status === 'completed') - (b.status === 'completed') || a.name.localeCompare(b.name));
+  if (!targets.length) { toast(t('There is no other project you can move this task to.'), true); return; }
+  const phaseSel = (pid) => options((byId('projects', pid)?.phases || []).map((x) => [x.id, x.name]), '', { empty: '-' });
+  const label = (p) => `${p.name}${p.draft ? ` (${t('Draft')})` : p.status === 'completed' ? ` (${t('Completed')})` : ''}`;
+  modal({
+    title: t('Move task'),
+    body: `<p class="small muted" style="margin-top:0">${esc(t('"{task}" leaves {from}. Its assignees, subtasks, comments and logged time go with it.', { task: tk.title, from: from?.name || '-' }))}</p>
+      <div class="form-grid"><label class="field full">${esc(t('Move to project'))}<select name="pid">${options(targets.map((p) => [p.id, label(p)]), targets[0].id)}</select></label>
+      <label class="field full">${esc(t('Phase'))}<select name="phase" id="mvPhase">${phaseSel(targets[0].id)}</select></label></div>`,
+    submit: t('Move'),
+    onOpen: (f) => $('[name=pid]', f).addEventListener('change', (e) => { $('#mvPhase', f).innerHTML = phaseSel(e.target.value); }),
+    onSubmit: async (fd) => {
+      const to = byId('projects', fd.pid);
+      await C.moveTask(tk.id, to, fd.phase || null);
+      toast(t('Task moved to {name}.', { name: to.name }));
+    },
+  });
 }
 // tk may be a task or one person's part (both carry status/progress)
 function statusChanges(tk, status) {
@@ -510,7 +607,7 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
       <label class="field">${esc(t('Estimated hours'))}<input type="number" name="estHours" id="ntEst" min="0" step="0.5" value="8"></label>
       <label class="field">${esc(t('Start date'))}<input type="date" name="startDate" value="${today()}"></label>
       <label class="field">${esc(t('Due date'))}<input type="date" name="dueDate" value="${addDays(today(), 7)}"></label>
-      <label class="field full">${esc(t('Description'))}<textarea name="description"></textarea></label>
+      <label class="field full">${esc(t('Description'))}<textarea name="description" class="desc-area"></textarea></label>
     </div>`,
     submit: propose ? t('Send for approval') : t('Create task'),
     onOpen: (f) => {

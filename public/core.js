@@ -416,6 +416,21 @@ export function unassignChanges(tk, memberId) {
   return { assigneeIds: Object.keys(rest), parts: { [memberId]: deleteField() }, ...(Object.keys(rest).length ? { estHours: Object.values(rest).reduce((a, x) => a + x.hours, 0), ...rollUp(rest) } : {}) };
 }
 
+// ------------------------------------------------------------------ subtasks (kept inside the task: tasks.subtasks{id:{title, assigneeId, due, done, doneAt, order}})
+export const subtasksOf = (tk) => Object.entries(tk?.subtasks || {}).map(([id, x]) => ({ id, ...x }))
+  .sort((a, b) => (a.order || 0) - (b.order || 0));
+// the task's managers and its assignees add, tick and change subtasks
+export const canEditSubtasks = (tk) => !!tk && isApproved(tk) && (canManageTask(tk) || isAssigned(tk, meId()));
+
+// move a task (with its subtasks) to another project; its time entries follow so project hours stay right
+export async function moveTask(taskId, to, phaseId = null) {
+  const b = writeBatch(db);
+  b.set(doc(db, 'tasks', taskId), stamp({ projectId: to.id, teamId: to.teamId || null, phaseId: phaseId || null }), { merge: true });
+  rows('timelogs').filter((l) => l.taskId === taskId && l.projectId !== to.id && (isLeader() || (!!myTeam() && l.teamId === myTeam())))
+    .forEach((l) => b.set(doc(db, 'timelogs', l.id), stamp({ projectId: to.id }), { merge: true }));
+  await b.commit();
+}
+
 // ------------------------------------------------------------------ weekly reports
 export const reportId = (memberId, week) => `${memberId}_${week}`;
 // who may read a report: the author, the Leader, and the Supervisor of a Member's team
@@ -446,6 +461,12 @@ export function notifications() {
           : { key: 'du' + tk.id, time: wkMs, icon: '⏰', text: t('Due this week: {title} ({date})', { title: tk.title, date: tk.dueDate.split('-').reverse().slice(0, 2).join('/') }), task: tk.id });
       }
     }
+    subtasksOf(tk).forEach((x) => {
+      if (x.assigneeId !== me || x.done || !x.due || x.due > wkEnd) return;
+      out.push(x.due < td
+        ? { key: 'so' + tk.id + x.id, time: parse(addDays(x.due, 1)).getTime(), icon: '⚠️', text: t('Overdue subtask: {title} ({task})', { title: x.title, task: tk.title }), task: tk.id, red: true }
+        : { key: 'sd' + tk.id + x.id, time: wkMs, icon: '⏰', text: t('Subtask due this week: {title} ({task})', { title: x.title, task: tk.title }), task: tk.id });
+    });
     if (tk.createdBy === me && tk.approvedBy && tk.approvedBy !== me && Number(tk.approvedAt) > since) out.push({ key: 'ap' + tk.id, time: Number(tk.approvedAt), icon: '✅', text: t('Your task proposal was approved: {title}', { title: tk.title }), task: tk.id });
   });
   projects().forEach((p) => {

@@ -125,6 +125,9 @@ service cloud.firestore {
             && d().parts[me()].keys().hasOnly(['hours', 'status', 'progress', 'completedAt'])
             && d().parts[me()].hours == old().parts[me()].hours
             && (d().status == 'done') == allPartsDone() && (d().status == 'done' || d().completedAt == null))
+        // assignees keep the task's subtask checklist (add, tick, rename, remove)
+        || (active() && approved(old()) && onTask(old()) && onlyChanged(['subtasks', 'u'])
+            && d().subtasks is map && d().subtasks.size() <= 50)
         // the Member who proposed a task can withdraw it (or clear a rejected one)
         || (active() && old().createdBy == me() && old().get('approval', 'approved') != 'approved'
             && onlyChanged(['del', 'u']) && d().del == true));

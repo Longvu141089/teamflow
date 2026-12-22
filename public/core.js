@@ -420,6 +420,13 @@ export function unassignChanges(tk, memberId) {
 export const subtasksOf = (tk) => Object.entries(tk?.subtasks || {}).map(([id, x]) => ({ id, ...x }))
   .sort((a, b) => (a.order || 0) - (b.order || 0));
 // the task's managers and its assignees add, tick and change subtasks
+// change one subtask only if it still exists (someone may have deleted it meanwhile)
+export async function updateSubtask(taskId, subId, ch) {
+  await updateTask(taskId, (fresh) => {
+    if (!fresh.subtasks?.[subId]) throw new Error(t('This subtask was removed.'));
+    return { subtasks: { [subId]: ch } };
+  });
+}
 export const canEditSubtasks = (tk) => !!tk && isApproved(tk) && (canManageTask(tk) || isAssigned(tk, meId()));
 
 // move a task (with its subtasks) to another project; its time entries follow so project hours stay right

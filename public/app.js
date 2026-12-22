@@ -350,7 +350,7 @@ function bindTaskRows(el) {
   $$('[data-subof]', el).forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('input')) openTask(r.dataset.subof); }));
   $$('[data-subtick]', el).forEach((c) => c.addEventListener('change', async () => {
     const tid = c.closest('[data-subof]').dataset.subof;
-    try { await C.save('tasks', tid, { subtasks: { [c.dataset.subtick]: { done: c.checked, doneAt: c.checked ? today() : null } } }); } catch (er) { c.checked = !c.checked; toast(errMsg(er), true); }
+    try { await C.updateSubtask(tid, c.dataset.subtick, { done: c.checked, doneAt: c.checked ? today() : null }); } catch (er) { c.checked = !c.checked; toast(errMsg(er), true); render(); }
   }));
   $$('[data-effort] span', el).forEach((s) => s.addEventListener('click', async (e) => {
     e.stopPropagation();
@@ -564,7 +564,8 @@ function bindSubtasks(dr, tk) {
   };
   $('#subAdd', dr)?.addEventListener('click', add);
   $('#subTitle', dr)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
-  $$('[data-subdone]', dr).forEach((c) => c.addEventListener('change', () => put({ [c.dataset.subdone]: { done: c.checked, doneAt: c.checked ? today() : null } })));
+  const putOne = async (sid, ch) => { try { await C.updateSubtask(tk.id, sid, ch); redrawSubtasks(dr, tk.id); } catch (e) { toast(errMsg(e), true); redrawSubtasks(dr, tk.id); } };
+  $$('[data-subdone]', dr).forEach((c) => c.addEventListener('change', () => putOne(c.dataset.subdone, { done: c.checked, doneAt: c.checked ? today() : null })));
   $$('[data-subdel]', dr).forEach((b) => b.addEventListener('click', () => put({ [b.dataset.subdel]: C.deleteField() })));
   $$('[data-subedit]', dr).forEach((el) => el.addEventListener('click', () => {
     const x = C.subtasksOf(tk).find((y) => y.id === el.dataset.subedit);
@@ -576,7 +577,7 @@ function bindSubtasks(dr, tk) {
         <label class="field">${esc(t('Due date'))}<input type="date" name="due" value="${esc(x.due || '')}"></label></div>`,
       onSubmit: async (fd) => {
         if (!(fd.title || '').trim()) throw new Error(t('Write a title.'));
-        await C.save('tasks', tk.id, { subtasks: { [x.id]: { title: fd.title.trim(), assigneeId: fd.who || null, due: fd.due || null } } });
+        await C.updateSubtask(tk.id, x.id, { title: fd.title.trim(), assigneeId: fd.who || null, due: fd.due || null });
         redrawSubtasks(dr, tk.id);
       },
     });

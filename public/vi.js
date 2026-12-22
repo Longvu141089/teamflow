@@ -451,6 +451,7 @@ export const VI = {
   'Write a comment first.': 'Hãy viết nhận xét trước.',
   'Comment sent.': 'Đã gửi nhận xét.',
   'Subtasks': 'Việc con',
+  'This subtask was removed.': 'Việc con này đã bị xoá.',
   'Show or hide the subtasks of every task': 'Mở hoặc thu gọn việc con của mọi task',
   'Hide subtasks': 'Thu gọn việc con',
   'Show subtasks': 'Mở hết việc con',

@@ -86,8 +86,8 @@ function startApp() {
   if (!started) {
     started = true;
     window.addEventListener('hashchange', render);
-    C.onData(() => { if (!$('#modal') && !document.activeElement?.matches?.('input,textarea,select')) render(); else pendingRender = true; refreshDrawer(); });
-    document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !$('#modal') && !document.activeElement?.matches?.('input,textarea,select')) { pendingRender = false; render(); } }, 50));
+    C.onData(() => { if (!$('#modal') && !document.activeElement?.matches?.('input:not([type=checkbox]):not([type=radio]),textarea,select')) render(); else pendingRender = true; refreshDrawer(); });
+    document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender && !$('#modal') && !document.activeElement?.matches?.('input:not([type=checkbox]):not([type=radio]),textarea,select')) { pendingRender = false; render(); } }, 50));
   }
   render();
 }
@@ -295,7 +295,7 @@ function doneLogModal(taskId) {
 }
 
 // =================================================================== shared task list (phase/group list like a sheet)
-const LIST_HEAD = () => `<div class="trow head"><div>${esc(t('Name'))}</div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
+const LIST_HEAD = () => `<div class="trow head"><div class="h-name">${esc(t('Name'))}<button class="sub-all" data-suball title="${esc(t('Show or hide the subtasks of every task'))}">${ui.subAll ? '⊟' : '⊞'} ${esc(ui.subAll ? t('Hide subtasks') : t('Show subtasks'))}</button></div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
 // "☑ 2/5" next to a task title when it has subtasks
 function subChip(tk) {
   const sub = C.subtasksOf(tk);
@@ -307,8 +307,10 @@ function taskRow(tk, { showProject = false } = {}) {
   const cs = C.comments(tk.id);
   const last = cs[cs.length - 1];
   const p = byId('projects', tk.projectId);
-  return `<div class="trow task" data-task="${esc(tk.id)}">
-    <div class="tname c-name">${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${subChip(tk)}${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
+  const subs = C.isApproved(tk) ? C.subtasksOf(tk) : [];
+  const open = subs.length && subOpen(tk.id);
+  return `<div class="trow task ${subs.length ? 'has-sub' : ''} ${open ? 'sub-open' : ''}" data-task="${esc(tk.id)}">
+    <div class="tname c-name">${subs.length ? `<span class="sub-caret" aria-hidden="true">▶</span>` : '<span class="sub-caret none"></span>'}${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${subChip(tk)}${subs.length ? `<button class="open-task" data-opentask="${esc(tk.id)}" title="${esc(t('Open task details'))}" aria-label="${esc(t('Open task details'))}">↗</button>` : ''}${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
     <div class="c-pri">${flag(tk.priority)}</div>
     <div class="c-ass">${assigneeCell(tk)}</div>
     <div class="c-lead">${lead ? avatar(lead) : avatar(null)}</div>
@@ -318,12 +320,37 @@ function taskRow(tk, { showProject = false } = {}) {
     <div class="c-prog">${progress(C.isDone(tk) ? 100 : tk.progress)}</div>
     <div class="c-eff">${effort(tk.effort, C.canManageTask(tk) && !C.isAssigned(tk, C.S.me.id), tk.id)}</div>
     <div class="c-cmt"><span class="cmt">${commentIcon}${cs.length ? `<b>${cs.length}</b><span class="txt">${esc(last.body)}</span>` : ''}</span></div>
-  </div>`;
+  </div>${open ? subBranch(tk, subs) : ''}`;
+}
+// a task's subtasks drawn as branches under its row (open one task by clicking it, or all with the header button)
+const subOpen = (id) => (ui.subOpenMap?.[id] ?? !!ui.subAll);
+function subBranch(tk, subs) {
+  const edit = C.canEditSubtasks(tk), td = today();
+  return `<div class="sub-branch" data-branch="${esc(tk.id)}">${subs.map((x, i) => `<div class="trow sub ${x.done ? 'done' : ''} ${i === subs.length - 1 ? 'last' : ''}" data-subof="${esc(tk.id)}">
+      <div class="tname c-name"><span class="tree"></span><input type="checkbox" data-subtick="${esc(x.id)}" ${x.done ? 'checked' : ''} ${edit ? '' : 'disabled'} aria-label="${esc(t('Done'))}"><span class="t">${esc(x.title)}</span></div>
+      <div class="c-pri"></div>
+      <div class="c-ass">${x.assigneeId ? person(x.assigneeId) : `<span class="muted small">${esc(t('No one'))}</span>`}</div>
+      <div class="c-lead"></div><div class="c-start"></div>
+      <div class="c-due">${x.due ? `<span class="${!x.done && x.due < td ? 'red' : ''}">${esc(fmtDate(x.due))}</span>` : ''}</div>
+      <div class="c-dur"></div>
+      <div class="c-prog small ${x.done ? 'green' : 'muted'}" ${x.done && x.doneAt ? `title="${esc(fmtDate(x.doneAt))}"` : ''}>${x.done ? `✓ ${esc(t('Done'))}` : esc(t('Not done'))}</div>
+      <div class="c-eff"></div><div class="c-cmt"></div></div>`).join('')}</div>`;
 }
 function bindTaskRows(el) {
   $$('[data-task]', el).forEach((r) => r.addEventListener('click', (e) => {
     if (e.target.closest('[data-effort]')) return;
-    openTask(r.dataset.task);
+    const id = r.dataset.task;
+    // a task with subtasks opens or closes its branches; "Details" opens the task itself
+    if (r.classList.contains('has-sub') && !e.target.closest('[data-opentask]')) {
+      ui.subOpenMap = { ...(ui.subOpenMap || {}), [id]: !subOpen(id) }; remember(); render(); return;
+    }
+    openTask(id);
+  }));
+  $$('[data-suball]', el).forEach((b) => b.addEventListener('click', () => { ui.subAll = !ui.subAll; ui.subOpenMap = {}; remember(); render(); }));
+  $$('[data-subof]', el).forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('input')) openTask(r.dataset.subof); }));
+  $$('[data-subtick]', el).forEach((c) => c.addEventListener('change', async () => {
+    const tid = c.closest('[data-subof]').dataset.subof;
+    try { await C.save('tasks', tid, { subtasks: { [c.dataset.subtick]: { done: c.checked, doneAt: c.checked ? today() : null } } }); } catch (er) { c.checked = !c.checked; toast(errMsg(er), true); }
   }));
   $$('[data-effort] span', el).forEach((s) => s.addEventListener('click', async (e) => {
     e.stopPropagation();

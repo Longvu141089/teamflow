@@ -696,7 +696,8 @@ function viewProjects(main, r) {
   if (r.a) return viewProject(main, r.a, r.b || 'list');
   const st = ui.pStatus || 'open', tm = ui.pTeam || '', q = (ui.pQ || '').toLowerCase(), mode = ui.pMode || 'cards';
   let list = projects().filter((p) => (st === 'open' ? p.status !== 'completed' : !st || p.status === st) && (!tm || p.teamId === tm) && (!q || p.name.toLowerCase().includes(q) || (p.code || '').toLowerCase().includes(q)));
-  list.sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
+  list = orderProjects(list);
+  const custom = (S.me.projOrder || []).length > 0;
   const canCreate = C.isLeader() || (C.isSup() && C.myTeam());
   const drafts = C.draftProjects().filter((p) => !tm || p.teamId === tm);
   main.innerHTML = `
@@ -704,6 +705,7 @@ function viewProjects(main, r) {
       <div class="seg" id="pMode"><button data-m="cards" class="${mode === 'cards' ? 'on' : ''}">${esc(t('Cards'))}</button><button data-m="timeline" class="${mode === 'timeline' ? 'on' : ''}">${esc(t('Timeline'))}</button></div>
       ${canCreate ? `<button class="btn primary" id="newProj">+ ${esc(t('New project'))}</button>` : ''}</div>
     <div class="filters">
+      ${mode === 'cards' ? `<span class="small muted" style="align-self:center">↕ ${esc(t('Drag cards to put them in your own order.'))}</span>${custom ? `<button class="btn sm" id="pOrderReset" title="${esc(t('Go back to sorting by deadline'))}">${esc(t('Sort by deadline'))}</button>` : ''}` : ''}
       <input type="search" id="pQ" placeholder="${esc(t('Search projects'))}" value="${esc(ui.pQ || '')}">
       <select id="pStatus">${options([['open', t('All open')], ['', t('All statuses')], ...PROJECT_STATUSES.map((s) => [s, projectStatusLabel(s)])], st)}</select>
       <select id="pTeam">${options(teams().map((x) => [x.id, x.name]), tm, { empty: t('All teams') })}</select>
@@ -716,14 +718,74 @@ function viewProjects(main, r) {
     renderGantt(body, [{ key: 'all', label: t('Projects'), color: '#111418', items: list.map((p) => ({ id: p.id, label: p.name, start: p.startDate, end: p.dueDate, progress: C.projectProgress(p.id), color: p.color, overdue: p.status !== 'completed' && p.dueDate && p.dueDate < today() })) }],
       (id) => { location.hash = `#/projects/${id}`; });
   } else {
-    body.innerHTML = list.length ? `<div class="proj-grid">${list.map(projectCard).join('')}</div>` : `<div class="card empty">${esc(t('No projects match.'))}</div>`;
-    $$('[data-proj]', body).forEach((c) => c.addEventListener('click', () => { location.hash = `#/projects/${c.dataset.proj}`; }));
+    body.innerHTML = list.length ? `<div class="proj-grid" id="pGrid">${list.map(projectCard).join('')}</div>` : `<div class="card empty">${esc(t('No projects match.'))}</div>`;
+    $$('[data-proj]', body).forEach((c) => c.addEventListener('click', () => { if (!c.dataset.dragged) location.hash = `#/projects/${c.dataset.proj}`; }));
+    if (list.length) sortableCards($('#pGrid', body), list.map((p) => p.id));
   }
   $('#pQ', main).addEventListener('input', (e) => { ui.pQ = e.target.value; remember(); clearTimeout(viewProjects.tm); viewProjects.tm = setTimeout(() => { render(); $('#pQ')?.focus(); const el = $('#pQ'); if (el) el.selectionStart = el.value.length; }, 250); });
   $('#pStatus', main).addEventListener('change', (e) => { ui.pStatus = e.target.value; remember(); render(); });
   $('#pTeam', main).addEventListener('change', (e) => { ui.pTeam = e.target.value; remember(); render(); });
   $$('#pMode button', main).forEach((b) => b.addEventListener('click', () => { ui.pMode = b.dataset.m; remember(); render(); }));
   $('#newProj', main)?.addEventListener('click', () => projectModal());
+  $('#pOrderReset', main)?.addEventListener('click', async () => { try { await C.save('members', S.me.id, { projOrder: [] }); } catch (e) { toast(errMsg(e), true); } });
+}
+// each person keeps their own order of project cards (members.projOrder); projects not placed yet follow, by deadline
+function orderProjects(list) {
+  const rank = new Map((S.me.projOrder || []).map((id, i) => [id, i]));
+  return [...list].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id) : Infinity, rb = rank.has(b.id) ? rank.get(b.id) : Infinity;
+    return ra !== rb ? ra - rb : (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
+  });
+}
+// drag project cards to reorder them: mouse starts after a small move, touch after a short press
+function sortableCards(grid, shownIds) {
+  $$('.pcard', grid).forEach((card) => {
+    card.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || e.target.closest('a,button,input,select')) return;
+      const sx = e.clientX, sy = e.clientY, touch = e.pointerType !== 'mouse';
+      let active = false, timer = null;
+      delete card.dataset.dragged;
+      const start = () => {
+        active = true; S.dragging = true; card.classList.add('dragging'); grid.classList.add('sorting');
+      };
+      const noScroll = (ev) => { if (active) ev.preventDefault(); };
+      const move = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        if (!active) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+          if (touch) { cleanup(); return; } // a touch that moves before the press is long enough scrolls the page
+          start();
+        }
+        const over = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.pcard');
+        if (!over || over === card || over.parentElement !== grid) return;
+        const r = over.getBoundingClientRect();
+        const after = r.width > r.height * 1.5 ? ev.clientY > r.top + r.height / 2 : ev.clientX > r.left + r.width / 2 || ev.clientY > r.bottom;
+        grid.insertBefore(card, after ? over.nextSibling : over);
+      };
+      const cleanup = () => {
+        clearTimeout(timer);
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+        document.removeEventListener('touchmove', noScroll);
+      };
+      const up = async (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        cleanup();
+        if (!active) return;
+        card.classList.remove('dragging'); grid.classList.remove('sorting'); S.dragging = false;
+        card.dataset.dragged = '1'; setTimeout(() => { delete card.dataset.dragged; }, 50); // swallow the click that ends the drag
+        const now = $$('.pcard', grid).map((c) => c.dataset.proj);
+        if (now.join() === shownIds.join()) return;
+        // the cards on screen may be filtered: keep every other project where it was and refill the shown slots
+        const all = orderProjects(projects()).map((p) => p.id), shown = new Set(now);
+        let k = 0;
+        const order = all.map((id) => (shown.has(id) ? now[k++] : id));
+        try { await C.save('members', S.me.id, { projOrder: order.slice(0, 500) }); } catch (er) { toast(errMsg(er), true); render(); }
+      };
+      // listen on the window: moving the card in the page would drop a pointer capture
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+      if (touch) { document.addEventListener('touchmove', noScroll, { passive: false }); timer = setTimeout(start, 350); }
+    });
+  });
 }
 function projectCard(p) {
   const ts = C.projectTasks(p.id);

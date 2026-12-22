@@ -432,3 +432,8 @@ path.click:hover, i.click:hover { opacity: .8; }
 .note-colors span { display: block; width: 32px; height: 32px; border-radius: 6px; cursor: pointer; border: 2px solid rgba(0,0,0,.08); }
 .note-colors input:checked + span { outline: 3px solid #111418; outline-offset: 2px; }
 .notice > .grow { flex: 1; min-width: 0; }
+
+/* v4: drag to reorder project cards */
+.proj-grid .pcard { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.proj-grid.sorting .pcard { cursor: grabbing; }
+.pcard.dragging { opacity: .55; outline: 2px dashed var(--accent); outline-offset: 2px; box-shadow: var(--shadow-lg); }

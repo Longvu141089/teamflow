@@ -83,7 +83,8 @@ service cloud.firestore {
         (isLeader() && (mid != me() || (d().role == 'leader' && d().active == true)))
         || (isSup() && old().role == 'member' && d().role == 'member'
             && (old().teamId == myTeam() || old().teamId == null) && (d().teamId == myTeam() || d().teamId == null))
-        || (active() && mid == me() && onlyChanged(['name', 'skills', 'lang', 'notifSeenAt', 'u'])));
+        || (active() && mid == me() && onlyChanged(['name', 'skills', 'lang', 'notifSeenAt', 'projOrder', 'u'])
+            && (!('projOrder' in d()) || (d().projOrder is list && d().projOrder.size() <= 500))));
     }
 
     match /teams/{tid} {

@@ -94,14 +94,15 @@ function startApp() {
 let pendingRender = false;
 
 const NAV = [
+  ['dashboard', '📊', 'Dashboard'],
   ['home', '🏠', 'My work'],
   ['projects', '📁', 'Projects'],
   ['tasks', '✅', 'Tasks'],
-  ['time', '⏱️', 'Time'],
+  ['categories', '⚙️', 'Config'],
   ['workforce', '👥', 'Workforce'],
+  ['time', '⏱️', 'Time'],
   ['reports', '📝', 'Weekly reports'],
   ['board', '🗒️', 'Whiteboard'],
-  ['dashboard', '📊', 'Dashboard'],
 ];
 
 function route() {
@@ -121,7 +122,7 @@ function render() {
     <aside class="sidebar" id="sidebar">
       <div class="brand"><span class="brand-mark">TF</span>TeamFlow</div>
       <nav class="nav">
-        ${NAV.map(([k, ico, label]) => `<a href="#/${k}" class="${r.name === k ? 'active' : ''}"><span class="ico">${ico}</span>${esc(t(label))}
+        ${NAV.filter(([k]) => k !== 'categories' || C.isManager()).map(([k, ico, label]) => `<a href="#/${k}" class="${r.name === k ? 'active' : ''}"><span class="ico">${ico}</span>${esc(t(label))}
           ${k === 'home' && unreadNotes ? `<span class="count" title="${esc(t('Notifications'))}">${unreadNotes}</span>` : ''}
           ${k === 'tasks' && reqCount ? `<span class="count" title="${esc(t('Task requests'))}">${reqCount}</span>` : ''}
           ${k === 'workforce' && pendingLeave ? `<span class="count" title="${esc(t('Pending requests'))}">${pendingLeave}</span>` : ''}</a>`).join('')}
@@ -141,7 +142,7 @@ function render() {
   $('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
   $$('.nav a').forEach((a) => a.addEventListener('click', () => $('#sidebar').classList.remove('open')));
   const main = $('#main');
-  const views = { home: viewHome, projects: viewProjects, tasks: viewTasks, time: viewTime, workforce: viewWorkforce, reports: viewReports, board: viewBoard, dashboard: viewDashboard };
+  const views = { home: viewHome, projects: viewProjects, tasks: viewTasks, time: viewTime, workforce: viewWorkforce, reports: viewReports, board: viewBoard, categories: viewCategories, dashboard: viewDashboard };
   (views[r.name] || viewHome)(main, r);
   bindTips(main);
   window.scrollTo(0, scrollY);
@@ -296,6 +297,12 @@ function doneLogModal(taskId) {
 
 // =================================================================== shared task list (phase/group list like a sheet)
 const LIST_HEAD = () => `<div class="trow head"><div class="h-name">${esc(t('Name'))}<button class="sub-all" data-suball title="${esc(t('Show or hide the subtasks of every task'))}">${ui.subAll ? '⊟' : '⊞'} ${esc(ui.subAll ? t('Hide subtasks') : t('Show subtasks'))}</button></div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
+// the task's category as a small coloured tag (its definition shows on hover)
+function catTag(tk, full = false) {
+  const c = C.categoryOf(tk);
+  return c && !c.del ? `<span class="cat-tag ${full ? 'full' : ''}" style="--cc:${esc(c.color || '#6b7280')}" title="${esc(c.name + (c.description ? ': ' + c.description : ''))}">${esc(c.name)}</span>` : '';
+}
+const catOptions = (cur) => options(C.categories().map((c) => [c.id, c.name]), cur, { empty: t('No category') });
 // "☑ 2/5" next to a task title when it has subtasks
 function subChip(tk) {
   const sub = C.subtasksOf(tk);
@@ -310,7 +317,7 @@ function taskRow(tk, { showProject = false } = {}) {
   const subs = C.isApproved(tk) ? C.subtasksOf(tk) : [];
   const open = subs.length && subOpen(tk.id);
   return `<div class="trow task ${subs.length ? 'has-sub' : ''} ${open ? 'sub-open' : ''}" data-task="${esc(tk.id)}">
-    <div class="tname c-name">${subs.length ? `<span class="sub-caret" aria-hidden="true">▶</span>` : '<span class="sub-caret none"></span>'}${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${subChip(tk)}${subs.length ? `<button class="open-task" data-opentask="${esc(tk.id)}" title="${esc(t('Open task details'))}" aria-label="${esc(t('Open task details'))}">↗</button>` : ''}${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
+    <div class="tname c-name">${subs.length ? `<span class="sub-caret" aria-hidden="true">▶</span>` : '<span class="sub-caret none"></span>'}${statusIcon(tk.status)}<span class="t">${esc(tk.title)}</span>${catTag(tk)}${subChip(tk)}${subs.length ? `<button class="open-task" data-opentask="${esc(tk.id)}" title="${esc(t('Open task details'))}" aria-label="${esc(t('Open task details'))}">↗</button>` : ''}${C.isOverdue(tk) ? `<span class="warn-ico" title="${esc(t('Overdue'))}">⚠</span>` : ''}${showProject && p ? `<span class="proj">· ${esc(p.name)}</span>` : ''}</div>
     <div class="c-pri">${flag(tk.priority)}</div>
     <div class="c-ass">${assigneeCell(tk)}</div>
     <div class="c-lead">${lead ? avatar(lead) : avatar(null)}</div>
@@ -432,7 +439,7 @@ function refreshDrawer(force) {
   const html = `
     <div class="drawer-head">${statusIcon(tk.status)}<h2>${esc(tk.title)}</h2><button class="btn ghost icon" data-close aria-label="${esc(t('Close'))}">✕</button></div>
     <div class="drawer-body">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${projectTag(p)} ${phases.find((x) => x.id === tk.phaseId) ? `<span class="tag" style="background:#f0f2f5">${esc(phases.find((x) => x.id === tk.phaseId).name)}</span>` : ''} ${C.isOverdue(tk) ? `<span class="tag st-at_risk">⚠ ${esc(relDue(tk.dueDate))}</span>` : ''} ${C.finishedLate(tk) ? `<span class="tag st-on_hold">${esc(t('Finished late'))}</span>` : ''}</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${projectTag(p)} ${catTag(tk, true)} ${phases.find((x) => x.id === tk.phaseId) ? `<span class="tag" style="background:#f0f2f5">${esc(phases.find((x) => x.id === tk.phaseId).name)}</span>` : ''} ${C.isOverdue(tk) ? `<span class="tag st-at_risk">⚠ ${esc(relDue(tk.dueDate))}</span>` : ''} ${C.finishedLate(tk) ? `<span class="tag st-on_hold">${esc(t('Finished late'))}</span>` : ''}</div>
       ${!C.isApproved(tk) ? `<div class="card" style="background:${tk.approval === 'rejected' ? '#fdecec' : '#fff8e6'};box-shadow:none;padding:12px">
         <b>${esc(tk.approval === 'rejected' ? t('Rejected') : t('Waiting for approval'))}</b> · <span class="small">${esc(t('Proposed by {name}', { name: byId('members', tk.createdBy)?.name || '?' }))}</span>${tk.rejectReason ? `<div class="small">${esc(tk.rejectReason)}</div>` : ''}
         ${tk.approval === 'pending' && mgr ? `<div style="margin-top:8px;display:flex;gap:8px"><button class="btn sm primary" data-approve="${esc(tk.id)}">✓ ${esc(t('Approve'))}</button><button class="btn sm danger" data-reject="${esc(tk.id)}">✕ ${esc(t('Reject'))}</button><span class="small muted" style="align-self:center">${esc(t('Edits below are saved when you approve.'))}</span></div>` : ''}
@@ -447,6 +454,7 @@ function refreshDrawer(force) {
         <label class="field full">${esc(t('Title'))}<input type="text" id="dTitle" value="${esc(tk.title)}"></label>
         <div class="field full">${esc(t('Assignees and hours'))}<div id="dAss">${assigneePicker(people, C.partsOf(tk).map((x) => ({ id: x.id, hours: x.hours })), 8)}</div></div>
         <label class="field">${esc(t('Lead'))}<select id="dLead">${options(activeMembers().map((m) => [m.id, m.name]), tk.leadId, { empty: '-' })}</select></label>
+        <label class="field">${esc(t('Category'))}<select id="dCat">${catOptions(tk.categoryId)}</select></label>
         <label class="field">${esc(t('Priority'))}<select id="dPri">${options(PRIORITIES.map((x) => [x, priorityLabel(x)]), tk.priority)}</select></label>
         <label class="field">${esc(t('Phase'))}<select id="dPhase">${options(phases.map((x) => [x.id, x.name]), tk.phaseId, { empty: '-' })}</select></label>
         <label class="field">${esc(t('Start date'))}<input type="date" id="dStart" value="${esc(tk.startDate || '')}"></label>
@@ -499,7 +507,7 @@ function refreshDrawer(force) {
   const fields = (fresh = tk) => {
     const ch = {
       title: $('#dTitle', dr).value.trim() || tk.title, leadId: $('#dLead', dr).value || null,
-      priority: $('#dPri', dr).value, phaseId: $('#dPhase', dr).value || null, startDate: $('#dStart', dr).value || null,
+      priority: $('#dPri', dr).value, categoryId: $('#dCat', dr).value || null, phaseId: $('#dPhase', dr).value || null, startDate: $('#dStart', dr).value || null,
       dueDate: $('#dDue', dr).value || null, estHours: Number($('#dEst', dr).value) || 0, description: $('#dDesc', dr).value,
     };
     if (ch.startDate && ch.dueDate && ch.dueDate < ch.startDate) { toast(t('Due date cannot be before start date.'), true); return null; }
@@ -638,12 +646,14 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
   modal({
     title: propose ? t('Propose a task') : t('New task'),
     body: `${propose ? `<p class="small muted" style="margin-top:0">${esc(t('The task is assigned to you. It appears in lists after a Leader or Supervisor of your team approves it.'))}</p>` : ''}<div class="form-grid">
+      ${C.templates().length ? `<label class="field full tpl-pick">📋 ${esc(t('Start from a task template'))}<select id="ntTpl">${options(C.templates().map((x) => [x.id, `${x.name}${C.categoryOf(x) ? ' · ' + C.categoryOf(x).name : ''} · ${fmtHours(x.estHours)}`]), '', { empty: t('No template (write the task yourself)') })}</select></label>` : ''}
       <label class="field full">${esc(t('Title'))}<input type="text" name="title" required></label>
       <label class="field">${esc(t('Project'))}<select name="projectId" id="ntProj">${options(myProjects.map((p) => [p.id, p.name]), p0.id)}</select></label>
       <label class="field">${esc(t('Phase'))}<select name="phaseId" id="ntPhase"></select></label>
       ${propose ? '' : `<div class="field full">${esc(t('Assignees and hours'))}<div id="ntAss"></div></div>
       <label class="field">${esc(t('Lead'))}<select name="leadId">${options(activeMembers().map((m) => [m.id, m.name]), S.me.id, { empty: '-' })}</select></label>`}
       <label class="field">${esc(t('Priority'))}<select name="priority">${options(PRIORITIES.map((x) => [x, priorityLabel(x)]), 'normal')}</select></label>
+      <label class="field">${esc(t('Category'))}<select name="categoryId" id="ntCat">${catOptions('')}</select><span class="small muted" id="ntCatDef"></span></label>
       <label class="field">${esc(t('Estimated hours'))}<input type="number" name="estHours" id="ntEst" min="0" step="0.5" value="8"></label>
       <label class="field">${esc(t('Start date'))}<input type="date" name="startDate" value="${today()}"></label>
       <label class="field">${esc(t('Due date'))}<input type="date" name="dueDate" value="${addDays(today(), 7)}"></label>
@@ -658,6 +668,21 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
         if (box) { box.innerHTML = assigneePicker(C.assignable(p?.teamId), [], 8); readAss = bindPicker(box, (sel) => syncEst($('#ntEst', f), sel)); }
       };
       $('#ntProj', f).addEventListener('change', fill); fill();
+      const def = () => { const c = byId('categories', $('#ntCat', f).value); $('#ntCatDef', f).textContent = c?.description || ''; };
+      $('#ntCat', f).addEventListener('change', def);
+      // a template fills the title, category, estimated hours and description; everything stays editable
+      $('#ntTpl', f)?.addEventListener('change', (e) => {
+        const x = byId('templates', e.target.value);
+        if (!x) return;
+        $('[name=title]', f).value = x.name;
+        if (x.categoryId && byId('categories', x.categoryId) && !byId('categories', x.categoryId).del) $('#ntCat', f).value = x.categoryId;
+        def();
+        if (x.description && !$('[name=description]', f).value.trim()) $('[name=description]', f).value = x.description;
+        const est = $('#ntEst', f); est.value = Number(x.estHours) || 0;
+        // with assignees picked, share the template hours between them
+        const rowsH = $$('#ntAss [data-hours]', f).filter((i) => !i.disabled && i.closest('label, .pick-row, div')?.querySelector('input[type=checkbox]')?.checked);
+        if (rowsH.length) { const each = Math.round((Number(x.estHours) || 0) / rowsH.length * 2) / 2; rowsH.forEach((i) => { i.value = each; i.dispatchEvent(new Event('input', { bubbles: true })); }); }
+      });
     },
     onSubmit: async (fd) => {
       if (!fd.title.trim()) throw new Error(t('Title is required.'));
@@ -670,7 +695,7 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
       sel.forEach((x) => { parts[x.id] = { hours: x.hours, status: 'todo', progress: 0, completedAt: null, ...(st !== 'todo' ? statusChanges({ status: 'todo', progress: 0 }, st) : {}) }; });
       const top = sel.length ? C.rollUp(parts) : { status: st, progress: 0, completedAt: null, ...(st !== 'todo' ? statusChanges({ status: 'todo', progress: 0 }, st) : {}) };
       await C.save('tasks', null, {
-        projectId: p.id, teamId: p.teamId || null, phaseId: fd.phaseId || null, title: fd.title.trim(), description: fd.description,
+        projectId: p.id, teamId: p.teamId || null, phaseId: fd.phaseId || null, title: fd.title.trim(), description: fd.description, categoryId: fd.categoryId || null,
         assigneeIds: sel.map((x) => x.id), parts, assigneeId: null, leadId: propose ? null : (fd.leadId || null), priority: fd.priority,
         ...(propose ? {} : { assignedAt: Object.fromEntries(sel.map((x) => [x.id, Date.now()])), assignedBy: Object.fromEntries(sel.map((x) => [x.id, S.me.id])) }),
         approval: propose ? 'pending' : 'approved', ...top,
@@ -1111,7 +1136,7 @@ function renderBoard(el, ts, { projectId } = {}) {
     const list = ts.filter((x) => x.status === s).sort(sortTasks);
     return `<div class="kcol" data-col="${s}"><div class="kcol-head"><span class="dot" style="background:${STATUS_COLOR[s]}"></span>${esc(statusLabel(s))}<span class="n">${list.length}</span></div>
       ${list.map((tk) => `<div class="kcard ${C.isOverdue(tk) ? 'overdue' : ''}" data-task="${esc(tk.id)}" draggable="${C.canUpdateTaskStatus(tk) && C.isApproved(tk)}">
-        <div class="ttl">${esc(tk.title)}</div>
+        <div class="ttl">${esc(tk.title)}</div>${catTag(tk) ? `<div>${catTag(tk)}</div>` : ''}
         <div class="meta">${flag(tk.priority)}<span class="sp"></span><span class="${C.isOverdue(tk) ? 'red' : ''}">📅 ${esc(fmtDate(tk.dueDate) || '-')}</span>${avatarStack(tk)}</div>
         ${s !== 'todo' ? progress(s === 'done' ? 100 : tk.progress) : ''}
         ${C.canUpdateTaskStatus(tk) ? `<select class="kmove small" data-move="${esc(tk.id)}" aria-label="${esc(t('Move to'))}" style="min-height:28px;padding:2px 6px">${options(STATUSES.map((x) => [x, '→ ' + statusLabel(x)]), myStatus(tk))}</select>` : ''}
@@ -1204,6 +1229,7 @@ function viewTasks(main) {
     if (f.status && f.status !== 'open' && tk.status !== f.status) return false;
     if (f.project && tk.projectId !== f.project) return false;
     if (f.priority && tk.priority !== f.priority) return false;
+    if (f.cat === 'none' ? tk.categoryId && byId('categories', tk.categoryId) : f.cat && tk.categoryId !== f.cat) return false;
     if (f.due === 'overdue' && !C.isOverdue(tk)) return false;
     if (f.due === 'missed' && !C.missedDeadline(tk)) return false;
     if (f.due === 'today' && tk.dueDate !== td) return false;
@@ -1226,7 +1252,8 @@ function viewTasks(main) {
       <select data-f="due">${options([['', t('Any due date')], ['overdue', t('Overdue')], ['missed', t('Missed deadline (incl. finished late)')], ['today', t('Due today')], ['week', t('Due this week')], ['month', t('Due this month')]], f.due)}</select>
       <select data-f="project">${options(projects().map((p) => [p.id, p.name]), f.project, { empty: t('All projects') })}</select>
       <select data-f="priority">${options(PRIORITIES.map((p) => [p, priorityLabel(p)]), f.priority, { empty: t('Any priority') })}</select>
-      ${f.view === 'list' ? `<select data-f="group">${options([['project', t('Group by project')], ['status', t('Group by status')], ['assignee', t('Group by assignee')], ['priority', t('Group by priority')]], f.group)}</select>` : ''}
+      ${C.categories().length ? `<select data-f="cat">${options([...C.categories().map((c) => [c.id, c.name]), ['none', t('No category')]], f.cat || '', { empty: t('All categories') })}</select>` : ''}
+      ${f.view === 'list' ? `<select data-f="group">${options([['project', t('Group by project')], ['status', t('Group by status')], ['assignee', t('Group by assignee')], ['priority', t('Group by priority')], ['category', t('Group by category')]], f.group)}</select>` : ''}
     </div><div id="tBody"></div>`;
   const body = $('#tBody', main);
   if (f.view === 'board') renderBoard(body, list);
@@ -1234,7 +1261,10 @@ function viewTasks(main) {
     let groups;
     if (f.group === 'status') groups = STATUSES.map((s) => ({ key: 'st' + s, label: statusLabel(s), color: STATUS_COLOR[s], items: list.filter((x) => x.status === s) }));
     else if (f.group === 'priority') groups = PRIORITIES.map((s) => ({ key: 'pr' + s, label: priorityLabel(s), color: U.PRIORITY_COLOR[s], items: list.filter((x) => x.priority === s) }));
-    else if (f.group === 'assignee') {
+    else if (f.group === 'category') {
+      groups = [...C.categories().map((c) => ({ key: 'ct' + c.id, label: c.name, color: c.color, items: list.filter((x) => x.categoryId === c.id) })),
+        { key: 'ct-none', label: t('No category'), color: '#9aa0a6', items: list.filter((x) => !C.categoryOf(x) || C.categoryOf(x).del) }];
+    } else if (f.group === 'assignee') {
       const ids = [...new Set(list.flatMap((x) => (C.assigneeIds(x).length ? C.assigneeIds(x) : [''])))];
       groups = ids.map((id) => ({ key: 'as' + id, label: byId('members', id)?.name || t('Unassigned'), color: byId('teams', byId('members', id)?.teamId)?.color || '#6b7280', items: list.filter((x) => (id ? C.isAssigned(x, id) : !C.assigneeIds(x).length)) }))
         .sort((a, b) => a.label.localeCompare(b.label));
@@ -1978,6 +2008,96 @@ function noteModal(n) {
         const spot = free || { x: 0.05 + Math.random() * 0.7, y: 0.05 + Math.random() * 0.6 };
         await C.save('notes', null, { teamId: C.myTeam() || null, text: fd.text.trim(), color: fd.color || 'yellow', x: spot.x, y: spot.y, rot: Math.round((Math.random() * 4 - 2) * 10) / 10, z: Date.now(), authorId: S.me.id, createdAt: Date.now() });
       }
+    },
+  });
+}
+
+// =================================================================== TASK CATEGORIES (company-wide; Leader and Supervisors define them)
+const CAT_COLORS = ['#6c5ce7', '#0984e3', '#00b894', '#fdcb6e', '#e17055', '#d63031', '#e84393', '#636e72'];
+function viewCategories(main) {
+  const cats = C.categories(), edit = C.isManager();
+  const count = (id) => rows('tasks').filter((x) => x.categoryId === id && C.isApproved(x)).length;
+  main.innerHTML = `
+    <div class="page-head"><div class="grow"><h1>${esc(t('Config'))}</h1><div class="subtitle">${esc(t('Task templates to start new tasks from, and the business categories tasks are sorted into.'))}</div></div>
+      ${edit ? `<button class="btn primary" id="tplNew">+ ${esc(t('New template'))}</button>` : ''}</div>
+    ${templatesCard(edit)}
+    <div class="card-head" style="margin:20px 0 8px"><h2 style="margin:0">🏷️ ${esc(t('Business categories'))}</h2><span class="count-badge">${cats.length}</span><span class="grow"></span>${edit ? `<button class="btn" id="catNew">+ ${esc(t('New category'))}</button>` : ''}</div>
+    ${cats.length ? `<div class="cat-list">${cats.map((c, i) => `<div class="card cat-card" style="--cc:${esc(c.color || '#6b7280')}">
+        <div class="card-head"><span class="cat-tag full" style="--cc:${esc(c.color || '#6b7280')}">${esc(c.name)}</span><span class="small muted">${esc(t('{n} tasks', { n: count(c.id) }))}</span><span class="grow"></span>
+          ${edit ? `<button class="btn icon sm" data-catup="${esc(c.id)}" ${i ? '' : 'disabled'} title="${esc(t('Move up'))}">↑</button><button class="btn icon sm" data-catdown="${esc(c.id)}" ${i < cats.length - 1 ? '' : 'disabled'} title="${esc(t('Move down'))}">↓</button>
+          <button class="btn sm" data-catedit="${esc(c.id)}">${esc(t('Edit'))}</button><button class="btn sm danger" data-catdel="${esc(c.id)}">${esc(t('Delete'))}</button>` : ''}</div>
+        <div class="cat-def">${c.description ? esc(c.description) : `<span class="muted">${esc(t('No definition yet.'))}</span>`}</div>
+        <a class="small" href="#/tasks" data-catshow="${esc(c.id)}">${esc(t('Show these tasks'))} →</a></div>`).join('')}</div>`
+    : `<div class="card empty">🏷️ ${esc(edit ? t('No categories yet. Add the first one, for example Development, Testing or Meeting.') : t('No categories yet.'))}</div>`}`;
+  $('#catNew', main)?.addEventListener('click', () => categoryModal(null));
+  $('#tplNew', main)?.addEventListener('click', () => templateModal(null));
+  $$('[data-tpledit]', main).forEach((b) => b.addEventListener('click', () => templateModal(byId('templates', b.dataset.tpledit))));
+  $$('[data-tpldel]', main).forEach((b) => b.addEventListener('click', () => {
+    const x = byId('templates', b.dataset.tpldel);
+    confirmBox(t('Delete the template "{name}"? Tasks made from it are not changed.', { name: x.name }), () => C.remove('templates', x.id));
+  }));
+  $$('[data-catedit]', main).forEach((b) => b.addEventListener('click', () => categoryModal(byId('categories', b.dataset.catedit))));
+  $$('[data-catdel]', main).forEach((b) => b.addEventListener('click', () => {
+    const c = byId('categories', b.dataset.catdel), n = count(c.id);
+    confirmBox(n ? t('Delete the category "{name}"? Its {n} tasks keep working and show no category.', { name: c.name, n }) : t('Delete the category "{name}"?', { name: c.name }), () => C.remove('categories', c.id));
+  }));
+  const swap = async (id, dir) => {
+    const list = C.categories(), i = list.findIndex((c) => c.id === id), j = i + dir;
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    try { await Promise.all(list.map((c, k) => ((c.order || 0) !== k + 1 ? C.save('categories', c.id, { order: k + 1 }) : null))); } catch (e) { toast(errMsg(e), true); }
+  };
+  $$('[data-catup]', main).forEach((b) => b.addEventListener('click', () => swap(b.dataset.catup, -1)));
+  $$('[data-catdown]', main).forEach((b) => b.addEventListener('click', () => swap(b.dataset.catdown, 1)));
+  $$('[data-catshow]', main).forEach((a) => a.addEventListener('click', () => {
+    ui.tf = { ...(ui.tf || { who: '', status: 'open', due: '', project: '', priority: '', group: 'project', q: '', view: 'list' }), cat: a.dataset.catshow, who: '' }; remember();
+  }));
+}
+function templatesCard(edit) {
+  const list = C.templates();
+  return `<div class="card"><div class="card-head"><h2>📋 ${esc(t('Task templates'))}</h2><span class="count-badge">${list.length}</span></div>
+    ${list.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Name'))}</th><th>${esc(t('Category'))}</th><th>${esc(t('Estimated hours'))}</th><th>${esc(t('Description'))}</th>${edit ? '<th></th>' : ''}</tr></thead><tbody>
+      ${list.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td>${catTag(x, true) || `<span class="muted small">${esc(t('No category'))}</span>`}</td><td class="nowrap">${fmtHours(x.estHours)}</td>
+        <td class="small muted tpl-desc">${esc((x.description || '').split('\n')[0])}</td>
+        ${edit ? `<td class="nowrap" style="text-align:right"><button class="btn sm" data-tpledit="${esc(x.id)}">${esc(t('Edit'))}</button> <button class="btn sm danger" data-tpldel="${esc(x.id)}">${esc(t('Delete'))}</button></td>` : ''}</tr>`).join('')}
+      </tbody></table></div>`
+    : `<div class="muted">${esc(edit ? t('No templates yet. Add the tasks your teams do again and again, then pick them when creating a task.') : t('No templates yet.'))}</div>`}
+  </div>`;
+}
+function templateModal(x) {
+  modal({
+    title: x ? t('Edit template') : t('New template'),
+    body: `<div class="form-grid"><label class="field full">${esc(t('Name'))}<input type="text" name="name" maxlength="120" value="${esc(x?.name || '')}" placeholder="${esc(t('e.g. Monthly sales report'))}"></label>
+      <label class="field">${esc(t('Business category'))}<select name="categoryId">${catOptions(x?.categoryId || '')}</select></label>
+      <label class="field">${esc(t('Estimated hours'))}<input type="number" name="estHours" min="0" max="1000" step="0.5" value="${esc(x?.estHours ?? 8)}"></label>
+      <label class="field full">${esc(t('Description'))} <span class="muted small">(${esc(t('optional'))})</span><textarea name="description" maxlength="3000">${esc(x?.description || '')}</textarea></label></div>`,
+    onSubmit: async (fd) => {
+      const name = (fd.name || '').trim(), est = Number(fd.estHours);
+      if (!name) throw new Error(t('Write a name.'));
+      if (!(est >= 0 && est <= 1000)) throw new Error(t('Estimated hours must be between 0 and 1000.'));
+      if (C.templates().some((y) => y.id !== x?.id && y.name.toLowerCase() === name.toLowerCase())) throw new Error(t('A template with this name already exists.'));
+      const data = { name, categoryId: fd.categoryId || null, estHours: est, description: (fd.description || '').trim() };
+      if (x) await C.save('templates', x.id, data);
+      else await C.save('templates', null, { ...data, createdBy: S.me.id, createdAt: Date.now() });
+      toast(t('Saved.'));
+    },
+  });
+}
+function categoryModal(c) {
+  const color = c?.color || CAT_COLORS[C.categories().length % CAT_COLORS.length];
+  modal({
+    title: c ? t('Edit category') : t('New category'),
+    body: `<div class="form-grid"><label class="field full">${esc(t('Name'))}<input type="text" name="name" maxlength="60" value="${esc(c?.name || '')}" placeholder="${esc(t('e.g. Development'))}"></label>
+      <div class="field full">${esc(t('Colour'))}<div class="note-colors">${CAT_COLORS.map((k) => `<label><input type="radio" name="color" value="${k}" ${k === color ? 'checked' : ''}><span style="background:${k}"></span></label>`).join('')}</div></div>
+      <label class="field full">${esc(t('Definition'))}<textarea name="description" maxlength="3000" class="desc-area" placeholder="${esc(t('What counts as this kind of task, what is expected, examples...'))}">${esc(c?.description || '')}</textarea></label></div>`,
+    onSubmit: async (fd) => {
+      const name = (fd.name || '').trim();
+      if (!name) throw new Error(t('Write a name.'));
+      if (C.categories().some((x) => x.id !== c?.id && x.name.toLowerCase() === name.toLowerCase())) throw new Error(t('A category with this name already exists.'));
+      const data = { name, color: fd.color || color, description: (fd.description || '').trim() };
+      if (c) await C.save('categories', c.id, data);
+      else await C.save('categories', null, { ...data, order: C.categories().length + 1, createdBy: S.me.id, createdAt: Date.now() });
+      toast(t('Saved.'));
     },
   });
 }

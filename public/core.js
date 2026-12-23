@@ -26,7 +26,7 @@ if (configured || useEmu) {
 }
 
 // ------------------------------------------------------------------ state
-export const COLLECTIONS = ['members', 'teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'rcomments', 'notes', 'announcements'];
+export const COLLECTIONS = ['members', 'teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'rcomments', 'notes', 'announcements', 'categories', 'templates'];
 export const S = {
   user: null,       // Firebase auth user
   me: null,         // members doc of the signed-in person
@@ -415,6 +415,11 @@ export function unassignChanges(tk, memberId) {
   assigneeIds(tk).filter((id) => id !== memberId).forEach((id) => { const p = partOf(tk, id); rest[id] = { hours: p.hours, status: p.status, progress: p.progress, completedAt: p.completedAt }; });
   return { assigneeIds: Object.keys(rest), parts: { [memberId]: deleteField() }, ...(Object.keys(rest).length ? { estHours: Object.values(rest).reduce((a, x) => a + x.hours, 0), ...rollUp(rest) } : {}) };
 }
+
+// ------------------------------------------------------------------ task categories (one company-wide list)
+export const categories = () => rows('categories').sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name));
+export const templates = () => rows('templates').sort((a, b) => a.name.localeCompare(b.name));
+export const categoryOf = (tk) => (tk?.categoryId ? byId('categories', tk.categoryId) : null);
 
 // ------------------------------------------------------------------ subtasks (kept inside the task: tasks.subtasks{id:{title, assigneeId, due, done, doneAt, order}})
 export const subtasksOf = (tk) => Object.entries(tk?.subtasks || {}).map(([id, x]) => ({ id, ...x }))

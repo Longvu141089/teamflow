@@ -227,6 +227,23 @@ service cloud.firestore {
       allow update: if stamped() && (isLeader() || (supOf(old().teamId) && old().authorId == me() && d().teamId == old().teamId));
     }
 
+    // ---------- task categories: one list for the company, kept by the Leader and Supervisors
+    match /categories/{cid} {
+      allow read: if active();
+      allow create, update: if stamped() && (isLeader() || isSup())
+        && d().name is string && d().name.size() > 0 && d().name.size() <= 60
+        && d().get('description', '') is string && d().get('description', '').size() <= 3000;
+    }
+
+    // ---------- task templates: the catalog people pick from when creating a task
+    match /templates/{tid} {
+      allow read: if active();
+      allow create, update: if stamped() && (isLeader() || isSup())
+        && d().name is string && d().name.size() > 0 && d().name.size() <= 120
+        && d().estHours is number && d().estHours >= 0 && d().estHours <= 1000
+        && d().get('description', '') is string && d().get('description', '').size() <= 3000;
+    }
+
     // nothing is ever hard-deleted from the app (soft delete keeps sync cheap)
     match /{document=**} {
       allow delete: if isLeader();

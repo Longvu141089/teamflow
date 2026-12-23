@@ -126,6 +126,19 @@ export async function loadSampleData(prog) {
     ['hlp', 0, 'Pick helpdesk software', 'phuc', 'sup.ops', 'normal', 'done', -20, -12, 10, 100, 3, -12],
     ['hlp', 1, 'Configure ticket categories', 'phuc', 'sup.ops', 'low', 'todo', -8, -2, 8, 25, 0, null],
   ];
+  // task categories with definitions; tasks get one by keywords in their title
+  const CATS = [
+    ['Development', '#6c5ce7', 'Building or changing software: new features, fixes, integrations. Done means code reviewed and merged.', /develop|engine|service|page|api|pipeline|crash|sync|login|database|etl|configure/i],
+    ['Testing', '#00b894', 'Checking that something works: test plans, test rounds, reviews before release.', /test|review|qa|accessibility/i],
+    ['Design', '#e84393', 'Screens, brand material and templates, up to sign-off.', /design|screen|brand|template|logo|assets/i],
+    ['Operations', '#0984e3', 'Setting up and running equipment, tools and services for the office.', /install|wi-fi|helpdesk|server|hardware|inventory|migration/i],
+    ['Planning & meetings', '#e17055', 'Planning, reporting and meetings; no direct product output.', /plan|report|status|kick|meeting|pick|release/i],
+  ].map(([name, color, description, re], k) => ({ id: B.set('categories', null, { name, color, description, order: k + 1, createdBy: S.me.id, createdAt: Date.now() }), re }));
+  const catId = (name) => CATS.find((c, k) => ['Development', 'Testing', 'Design', 'Operations', 'Planning & meetings'][k] === name)?.id || null;
+  [['Weekly status report', 'Planning & meetings', 2], ['Regression test round', 'Testing', 16], ['Bug fix (small)', 'Development', 4],
+    ['New laptop setup', 'Operations', 3], ['Customer meeting + minutes', 'Planning & meetings', 2], ['Landing page design', 'Design', 12]]
+    .forEach(([name, cat, est]) => B.set('templates', null, { name, categoryId: catId(cat), estHours: est, description: '', createdBy: S.me.id, createdAt: Date.now() }));
+  const catFor = (title) => CATS.find((c) => c.re.test(title))?.id || null;
   const tasksMade = [];
   // a few tasks shared by two people (second person, hours, their own status, progress)
   const SECOND = { 'Offline sync engine': ['bao', 30, 'in_progress', 40], 'ETL pipelines - sales data': ['ha', 20, 'todo', 0], 'Install Wi-Fi access points': ['trang', 16, 'done', 100] };
@@ -148,6 +161,7 @@ export async function loadSampleData(prog) {
       assigneeIds: ids, parts, assigneeId: null, leadId: lead ? M[lead] : null, priority, startDate: day(s), dueDate: day(d),
       estHours: Object.values(parts).reduce((x, y) => x + y.hours, 0) || est, effort: eff, ...top, createdBy: S.me.id, createdAt: Date.now(),
       ...(SUBS ? { subtasks } : {}),
+      categoryId: catFor(title),
     });
     tasksMade.push({ id, pk, a, s, d, status, comp, est, title });
   });
@@ -209,7 +223,7 @@ export async function loadSampleData(prog) {
 export async function removeSampleData(prog) {
   prog(t('Removing sample data...'));
   const B = new Batcher();
-  for (const c of ['teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'rcomments', 'notes', 'announcements']) {
+  for (const c of ['teams', 'projects', 'tasks', 'comments', 'timelogs', 'timeoff', 'shifts', 'reports', 'rcomments', 'notes', 'announcements', 'categories', 'templates']) {
     rows(c).filter((r) => r.sample).forEach((r) => B.set(c, r.id, { del: true }));
   }
   await B.end();

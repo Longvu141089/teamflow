@@ -480,3 +480,9 @@ path.click:hover, i.click:hover { opacity: .8; }
   .tlist .trow.sub > .c-name { grid-column: 1 / -1; }
   .tlist .trow.sub > .c-ass { padding-left: 46px; }
 }
+
+/* delete a subtask (in the list and in the task panel) */
+.sub-del { border: 1px solid transparent; background: transparent; cursor: pointer; font-size: 12.5px; padding: 2px 6px; border-radius: 6px; color: var(--ink-3); white-space: nowrap; }
+.sub-del:hover { border-color: #f3c2c2; background: #fdecec; color: #b42323; }
+.trow.sub .c-cmt { text-align: right; }
+@media (max-width: 860px) { .tlist .trow.sub > .c-cmt { display: block !important; grid-column: 2; } }

@@ -1667,6 +1667,7 @@ function viewDashboard(main) {
   const memChoices = activeMembers().filter((m) => (memberView && !team ? m.id === S.me.id : !team || m.teamId === team)).sort((a, b) => a.name.localeCompare(b.name));
   if (ui.dMem && !memChoices.some((m) => m.id === ui.dMem)) ui.dMem = '';
   const mem = memberView && !team ? S.me.id : ui.dMem || '';
+  const canSee = (id) => !memberView || id === S.me.id || (!!team && byId('members', id)?.teamId === team);
   const memRec = mem ? byId('members', mem) : null;
   const catOf = (tk) => (mem ? partCat(tk, C.partOf(tk, mem)) : dashCat(tk));
   const inTeam = (tk) => !team || tk.teamId === team || C.assigneeIds(tk).some((id) => byId('members', id)?.teamId === team);
@@ -1674,7 +1675,12 @@ function viewDashboard(main) {
   const counts = Object.fromEntries(DASH_CATS.map(([k]) => [k, 0]));
   scoped.forEach((tk) => { counts[catOf(tk)]++; });
   const isMissed = (tk) => ['overdue', 'late'].includes(catOf(tk));
-  const missed = scoped.filter(mem ? isMissed : C.missedDeadline).sort((a, b) => C.daysLate(b) - C.daysLate(a));
+  const lateDays = (tk) => {
+    if (!mem) return C.daysLate(tk);
+    const pt = C.partOf(tk, mem);
+    return C.partOverdue(tk, pt) ? C.diffDays(tk.dueDate, today()) : C.partLate(tk, pt) ? C.diffDays(tk.dueDate, pt.completedAt) : 0;
+  };
+  const missed = scoped.filter(mem ? isMissed : C.missedDeadline).sort((a, b) => lateDays(b) - lateDays(a));
   const unassignedTasks = scoped.filter((tk) => !C.assigneeIds(tk).length && !C.isDone(tk));
   const people = mem ? [memRec] : activeMembers().filter((m) => m.role !== 'leader' && (!team || m.teamId === team));
   const idlePeople = people.filter((m) => !tasks().some((tk) => { const pt = C.partOf(tk, m.id); return pt && !C.partDone(pt); }));
@@ -1707,24 +1713,35 @@ function viewDashboard(main) {
   const hpList = Object.entries(hoursByProj).sort((a, b) => b[1] - a[1]);
   const maxH = Math.max(1, ...hpList.map((x) => x[1]));
   // capacity over the dashboard period, by team and by person
+  // Planned work only exists from today on, so past days count hours logged instead:
+  // load = logged (from..yesterday) + planned (today..to), against available hours over the whole period.
+  const td = today();
+  const dashCap = (m) => {
+    const all = capOf(m, from, to);
+    const planned = to < td ? 0 : from >= td ? all.planned : capOf(m, td, to).planned;
+    const pastLogged = to < td ? all.logged : from >= td ? 0 : rows('timelogs').filter((l) => l.memberId === m.id && l.date >= from && l.date < td).reduce((a, l) => a + Number(l.hours || 0), 0);
+    const load = planned + pastLogged;
+    return { ...all, planned, load, util: all.avail ? load / all.avail : load > 0 ? 9 : 0 };
+  };
   const capPeople = mem ? [memRec] : activeMembers().filter((m) => !team || m.teamId === team);
-  const capData = capPeople.map((m) => capOf(m, from, to)).sort((a, b) => b.util - a.util);
+  const capData = capPeople.map(dashCap).sort((a, b) => b.util - a.util);
   const capTeams = teams().filter((tm) => (mem ? tm.id === memRec.teamId : !team || tm.id === team)).map((tm) => {
-    const ds = activeMembers().filter((m) => m.teamId === tm.id).map((m) => capOf(m, from, to));
-    const avail = ds.reduce((a, d) => a + d.avail, 0), planned = ds.reduce((a, d) => a + d.planned, 0), logged = ds.reduce((a, d) => a + d.logged, 0);
-    return { tm, n: ds.length, avail, planned, logged, over: ds.filter((d) => d.util > 1).length, util: avail ? planned / avail : planned > 0 ? 9 : 0 };
+    const ds = activeMembers().filter((m) => m.teamId === tm.id).map(dashCap);
+    const sum = (k) => ds.reduce((a, d) => a + d[k], 0);
+    const avail = sum('avail'), load = sum('load');
+    return { tm, n: ds.length, avail, load, planned: sum('planned'), logged: sum('logged'), over: ds.filter((d) => d.util > 1).length, util: avail ? load / avail : load > 0 ? 9 : 0 };
   }).filter((x) => x.n).sort((a, b) => b.util - a.util);
-  const capTip = (name, d) => `<b>${esc(name)}</b><br>${esc(t('Planned'))}: ${fmtHours(d.planned)}<br>${esc(t('Available'))}: ${fmtHours(d.avail)}<br>${esc(t('Logged'))}: ${fmtHours(d.logged)}`;
-  const capNums = (d) => `<span class="small"><b class="${d.util > 1 ? 'red' : ''}">${Math.round(d.util * 100)}%</b> · ${fmtHours(d.planned)} / ${fmtHours(d.avail)}<br><span class="muted">${esc(t('Logged'))} ${fmtHours(d.logged)}</span></span>`;
+  const capTip = (name, d) => `<b>${esc(name)}</b><br>${esc(t('Load'))}: ${fmtHours(d.load)}<br>${esc(t('Planned from today'))}: ${fmtHours(d.planned)}<br>${esc(t('Available'))}: ${fmtHours(d.avail)}<br>${esc(t('Logged'))}: ${fmtHours(d.logged)}`;
+  const capNums = (d) => `<span class="small"><b class="${d.util > 1 ? 'red' : ''}">${Math.round(d.util * 100)}%</b> · ${fmtHours(d.load)} / ${fmtHours(d.avail)}<br><span class="muted">${esc(t('Logged'))} ${fmtHours(d.logged)}</span></span>`;
   const capCard = `<div class="card" style="margin-top:16px"><div class="card-head"><h2>${esc(t('Capacity'))}</h2><span class="small muted">${esc(label)}</span></div>
-    <div class="legend" style="margin-bottom:8px"><span><span class="sw" style="background:#257de0"></span>${esc(t('Planned work'))}</span><span><span class="sw" style="background:#d92d2e"></span>${esc(t('Over 100% of available hours'))}</span><span><span class="sw" style="background:#111418;width:3px"></span>${esc(t('100% line'))}</span></div>
+    <div class="legend" style="margin-bottom:8px"><span><span class="sw" style="background:#257de0"></span>${esc(t('Load'))}</span><span><span class="sw" style="background:#d92d2e"></span>${esc(t('Over 100% of available hours'))}</span><span><span class="sw" style="background:#111418;width:3px"></span>${esc(t('100% line'))}</span></div>
     <div class="grid g2 dash-cap">
       <div><h3 class="small muted" style="margin-bottom:6px">${esc(t('By team'))}</h3>
         ${capTeams.map((x) => `<div class="cap-row dcap"><span class="person link" data-capteam="${esc(x.tm.id)}"><span><b>${esc(x.tm.name)}</b><br><span class="small muted">${x.n} ${esc(t('people'))}${x.over ? ` · <span class="red">⚠ ${x.over} ${esc(t('over-allocated'))}</span>` : ''}</span></span></span>${capBar(x.util, capTip(x.tm.name, x))}${capNums(x)}</div>`).join('') || `<div class="muted small">-</div>`}</div>
       <div><h3 class="small muted" style="margin-bottom:6px">${esc(t('By person'))}</h3>
         ${capData.map((d) => `<div class="cap-row dcap"><span class="person link" data-dashmem="${esc(d.m.id)}">${avatar(d.m)}<span><b>${esc(d.m.name)}</b><br><span class="small muted">${esc(byId('teams', d.m.teamId)?.name || t('No team'))}${d.offDays ? ` · 🌴 ${d.offDays} ${esc(t('days off'))}` : ''}</span></span></span>${capBar(d.util, capTip(d.m.name, d))}${capNums(d)}</div>`).join('') || `<div class="muted small">-</div>`}</div>
     </div>
-    <p class="small muted">${esc(t('Planned = remaining estimate of each open task, spread evenly over its working days. Approved leave lowers available hours. The bar scale goes to 150%.'))}</p></div>`;
+    <p class="small muted">${esc(t('Load = hours logged on days already past + planned work from today (remaining estimate of each open task, spread over its working days), against available hours for the whole period. Approved leave lowers available hours. The bar scale goes to 150%.'))}</p></div>`;
   const legend = `<div class="legend">${DASH_CATS.map(([k, l, col]) => `<span><span class="sw" style="background:${col}"></span>${esc(t(l))}</span>`).join('')}</div>`;
 
   main.innerHTML = `
@@ -1772,8 +1789,8 @@ function viewDashboard(main) {
     ${capCard}
     <div class="card" style="margin-top:16px"><div class="card-head"><h2 class="red">⚠ ${esc(t('Missed deadline: details'))}</h2><span class="count-badge red">${missed.length}</span></div>
       <div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Task'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Assignee'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Due'))}</th><th>${esc(t('Status'))}</th><th class="right">${esc(t('Days late'))}</th><th>${esc(t('Effort'))}</th></tr></thead><tbody>
-      ${missed.map((tk) => `<tr class="click" data-task="${esc(tk.id)}"><td><b>${esc(tk.title)}</b></td><td><span class="link" data-proj="${esc(tk.projectId)}">${projectTag(byId('projects', tk.projectId))}</span></td><td>${(mem ? [mem] : missedPeople(tk)).map((id) => `<span class="link" data-member="${esc(id)}">${person(id)}</span>`).join('<br>') || person(null)}</td><td>${flag(tk.priority)}</td><td class="red nowrap">${esc(fmtDate(tk.dueDate, true))}</td>
-        <td>${C.isDone(tk) ? `${esc(t('Finished'))} ${esc(fmtDate(tk.completedAt))}` : `${statusIcon(tk.status)} ${esc(statusLabel(tk.status))}`}</td><td class="right"><b class="red">${C.daysLate(tk)}</b></td><td>${effort(tk.effort)}</td></tr>`).join('') || `<tr><td colspan="8" class="empty">${esc(t('No missed deadlines in this period.'))} 🎉</td></tr>`}
+      ${missed.map((tk) => `<tr class="click" data-task="${esc(tk.id)}"><td><b>${esc(tk.title)}</b></td><td><span class="link" data-proj="${esc(tk.projectId)}">${projectTag(byId('projects', tk.projectId))}</span></td><td>${(mem ? [mem] : missedPeople(tk)).map((id) => (canSee(id) ? `<span class="link" data-member="${esc(id)}">${person(id)}</span>` : person(id))).join('<br>') || person(null)}</td><td>${flag(tk.priority)}</td><td class="red nowrap">${esc(fmtDate(tk.dueDate, true))}</td>
+        <td>${(() => { const st = mem ? C.partOf(tk, mem) : tk; const fin = mem ? C.partDone(st) : C.isDone(tk); return fin ? `${esc(t('Finished'))} ${esc(fmtDate(st.completedAt))}` : `${statusIcon(st.status)} ${esc(statusLabel(st.status))}`; })()}</td><td class="right"><b class="red">${lateDays(tk)}</b></td><td>${effort(tk.effort)}</td></tr>`).join('') || `<tr><td colspan="8" class="empty">${esc(t('No missed deadlines in this period.'))} 🎉</td></tr>`}
       </tbody></table></div></div>`;
   const shift = (n) => {
     const d = C.parse(anchor);
@@ -1808,7 +1825,7 @@ function viewDashboard(main) {
     if (kind2 === 'm') drillTasks(`${memberName(id)} · ${catLabel(k)}`, scoped.filter((tk) => { const pt = C.partOf(tk, id); return pt && partCat(tk, pt) === k; }));
     else drillTasks(`${byId('projects', id)?.name || ''} · ${catLabel(k)}`, scoped.filter((tk) => tk.projectId === id && catOf(tk) === k));
   }));
-  $$('[data-member]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); drillMember(el.dataset.member, scoped, label); }));
+  $$('[data-member]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); if (canSee(el.dataset.member)) drillMember(el.dataset.member, scoped, label); }));
   if (!memberView) $$('[data-capteam]', main).forEach((el) => el.addEventListener('click', () => { ui.dTeam = el.dataset.capteam; ui.dMem = ''; remember(); render(); }));
   $$('[data-dashmem]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); ui.dMem = el.dataset.dashmem; remember(); render(); }));
   $$('[data-proj]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); if (el.dataset.proj) location.hash = `#/projects/${el.dataset.proj}`; }));

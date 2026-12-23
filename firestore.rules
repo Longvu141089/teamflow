@@ -232,6 +232,8 @@ service cloud.firestore {
       allow read: if active();
       allow create, update: if stamped() && (isLeader() || isSup())
         && d().name is string && d().name.size() > 0 && d().name.size() <= 60
+        && d().get('color', '#6b7280') is string && d().get('color', '#6b7280').matches('#[0-9a-fA-F]{6}')
+        && d().get('order', 0) is number
         && d().get('description', '') is string && d().get('description', '').size() <= 3000;
     }
 

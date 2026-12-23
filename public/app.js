@@ -298,9 +298,10 @@ function doneLogModal(taskId) {
 // =================================================================== shared task list (phase/group list like a sheet)
 const LIST_HEAD = () => `<div class="trow head"><div class="h-name">${esc(t('Name'))}<button class="sub-all" data-suball title="${esc(t('Show or hide the subtasks of every task'))}">${ui.subAll ? '⊟' : '⊞'} ${esc(ui.subAll ? t('Hide subtasks') : t('Show subtasks'))}</button></div><div>${esc(t('Priority'))}</div><div>${esc(t('Assignee'))}</div><div>${esc(t('Lead'))}</div><div>${esc(t('Start'))}</div><div>${esc(t('Due'))}</div><div>${esc(t('Days'))}</div><div>${esc(t('Progress'))}</div><div>${esc(t('Effort'))}</div><div>${esc(t('Latest comment'))}</div></div>`;
 // the task's category as a small coloured tag (its definition shows on hover)
+const safeColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '#6b7280');
 function catTag(tk, full = false) {
   const c = C.categoryOf(tk);
-  return c && !c.del ? `<span class="cat-tag ${full ? 'full' : ''}" style="--cc:${esc(c.color || '#6b7280')}" title="${esc(c.name + (c.description ? ': ' + c.description : ''))}">${esc(c.name)}</span>` : '';
+  return c && !c.del ? `<span class="cat-tag ${full ? 'full' : ''}" style="--cc:${safeColor(c.color)}" title="${esc(c.name + (c.description ? ': ' + c.description : ''))}">${esc(c.name)}</span>` : '';
 }
 const catOptions = (cur) => options(C.categories().map((c) => [c.id, c.name]), cur, { empty: t('No category') });
 // "☑ 2/5" next to a task title when it has subtasks
@@ -680,8 +681,11 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
         if (x.description && !$('[name=description]', f).value.trim()) $('[name=description]', f).value = x.description;
         const est = $('#ntEst', f); est.value = Number(x.estHours) || 0;
         // with assignees picked, share the template hours between them
-        const rowsH = $$('#ntAss [data-hours]', f).filter((i) => !i.disabled && i.closest('label, .pick-row, div')?.querySelector('input[type=checkbox]')?.checked);
-        if (rowsH.length) { const each = Math.round((Number(x.estHours) || 0) / rowsH.length * 2) / 2; rowsH.forEach((i) => { i.value = each; i.dispatchEvent(new Event('input', { bubbles: true })); }); }
+        const rowsH = $$('#ntAss .ms-row', f).filter((r) => $('input[type=checkbox]', r).checked).map((r) => $('.ms-h', r));
+        if (rowsH.length) {
+          const each = Math.round((Number(x.estHours) || 0) / rowsH.length * 2) / 2;
+          rowsH.forEach((i) => { i.value = each; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); });
+        }
       });
     },
     onSubmit: async (fd) => {
@@ -1219,6 +1223,8 @@ function renderGantt(el, groups, onClick) {
 function viewTasks(main) {
   const f = ui.tf || (ui.tf = { who: C.isManager() ? (C.isSup() ? 'team' : '') : 'me', status: 'open', due: '', project: '', priority: '', group: 'project', q: '', view: 'list' });
   const td = today();
+  // a category filter that points at a deleted category would hide everything with no way to clear it
+  if (f.cat && f.cat !== 'none' && !C.categories().some((c) => c.id === f.cat)) f.cat = '';
   let list = tasks().filter((tk) => {
     const ids = C.assigneeIds(tk);
     if (f.who === 'me' && !ids.includes(S.me.id)) return false;
@@ -1229,7 +1235,7 @@ function viewTasks(main) {
     if (f.status && f.status !== 'open' && tk.status !== f.status) return false;
     if (f.project && tk.projectId !== f.project) return false;
     if (f.priority && tk.priority !== f.priority) return false;
-    if (f.cat === 'none' ? tk.categoryId && byId('categories', tk.categoryId) : f.cat && tk.categoryId !== f.cat) return false;
+    if (f.cat === 'none' ? C.categoryOf(tk) && !C.categoryOf(tk).del : f.cat && tk.categoryId !== f.cat) return false;
     if (f.due === 'overdue' && !C.isOverdue(tk)) return false;
     if (f.due === 'missed' && !C.missedDeadline(tk)) return false;
     if (f.due === 'today' && tk.dueDate !== td) return false;
@@ -1262,7 +1268,7 @@ function viewTasks(main) {
     if (f.group === 'status') groups = STATUSES.map((s) => ({ key: 'st' + s, label: statusLabel(s), color: STATUS_COLOR[s], items: list.filter((x) => x.status === s) }));
     else if (f.group === 'priority') groups = PRIORITIES.map((s) => ({ key: 'pr' + s, label: priorityLabel(s), color: U.PRIORITY_COLOR[s], items: list.filter((x) => x.priority === s) }));
     else if (f.group === 'category') {
-      groups = [...C.categories().map((c) => ({ key: 'ct' + c.id, label: c.name, color: c.color, items: list.filter((x) => x.categoryId === c.id) })),
+      groups = [...C.categories().map((c) => ({ key: 'ct' + c.id, label: c.name, color: safeColor(c.color), items: list.filter((x) => x.categoryId === c.id) })),
         { key: 'ct-none', label: t('No category'), color: '#9aa0a6', items: list.filter((x) => !C.categoryOf(x) || C.categoryOf(x).del) }];
     } else if (f.group === 'assignee') {
       const ids = [...new Set(list.flatMap((x) => (C.assigneeIds(x).length ? C.assigneeIds(x) : [''])))];
@@ -2022,8 +2028,8 @@ function viewCategories(main) {
       ${edit ? `<button class="btn primary" id="tplNew">+ ${esc(t('New template'))}</button>` : ''}</div>
     ${templatesCard(edit)}
     <div class="card-head" style="margin:20px 0 8px"><h2 style="margin:0">🏷️ ${esc(t('Business categories'))}</h2><span class="count-badge">${cats.length}</span><span class="grow"></span>${edit ? `<button class="btn" id="catNew">+ ${esc(t('New category'))}</button>` : ''}</div>
-    ${cats.length ? `<div class="cat-list">${cats.map((c, i) => `<div class="card cat-card" style="--cc:${esc(c.color || '#6b7280')}">
-        <div class="card-head"><span class="cat-tag full" style="--cc:${esc(c.color || '#6b7280')}">${esc(c.name)}</span><span class="small muted">${esc(t('{n} tasks', { n: count(c.id) }))}</span><span class="grow"></span>
+    ${cats.length ? `<div class="cat-list">${cats.map((c, i) => `<div class="card cat-card" style="--cc:${safeColor(c.color)}">
+        <div class="card-head"><span class="cat-tag full" style="--cc:${safeColor(c.color)}">${esc(c.name)}</span><span class="small muted">${esc(t('{n} tasks', { n: count(c.id) }))}</span><span class="grow"></span>
           ${edit ? `<button class="btn icon sm" data-catup="${esc(c.id)}" ${i ? '' : 'disabled'} title="${esc(t('Move up'))}">↑</button><button class="btn icon sm" data-catdown="${esc(c.id)}" ${i < cats.length - 1 ? '' : 'disabled'} title="${esc(t('Move down'))}">↓</button>
           <button class="btn sm" data-catedit="${esc(c.id)}">${esc(t('Edit'))}</button><button class="btn sm danger" data-catdel="${esc(c.id)}">${esc(t('Delete'))}</button>` : ''}</div>
         <div class="cat-def">${c.description ? esc(c.description) : `<span class="muted">${esc(t('No definition yet.'))}</span>`}</div>
@@ -2050,7 +2056,7 @@ function viewCategories(main) {
   $$('[data-catup]', main).forEach((b) => b.addEventListener('click', () => swap(b.dataset.catup, -1)));
   $$('[data-catdown]', main).forEach((b) => b.addEventListener('click', () => swap(b.dataset.catdown, 1)));
   $$('[data-catshow]', main).forEach((a) => a.addEventListener('click', () => {
-    ui.tf = { ...(ui.tf || { who: '', status: 'open', due: '', project: '', priority: '', group: 'project', q: '', view: 'list' }), cat: a.dataset.catshow, who: '' }; remember();
+    ui.tf = { ...(ui.tf || {}), cat: a.dataset.catshow, who: '', status: '', due: '', project: '', priority: '', q: '', group: 'project', view: 'list' }; remember();
   }));
 }
 function templatesCard(edit) {

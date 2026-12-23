@@ -334,7 +334,7 @@ function subBranch(tk, subs) {
       <div class="c-due">${x.due ? `<span class="${!x.done && x.due < td ? 'red' : ''}">${esc(fmtDate(x.due))}</span>` : ''}</div>
       <div class="c-dur"></div>
       <div class="c-prog small ${x.done ? 'green' : 'muted'}" ${x.done && x.doneAt ? `title="${esc(fmtDate(x.doneAt))}"` : ''}>${x.done ? `✓ ${esc(t('Done'))}` : esc(t('Not done'))}</div>
-      <div class="c-eff"></div><div class="c-cmt"></div></div>`).join('')}</div>`;
+      <div class="c-eff"></div><div class="c-cmt">${edit ? `<button class="sub-del" data-subkill="${esc(x.id)}" title="${esc(t('Delete subtask'))}" aria-label="${esc(t('Delete subtask'))}">🗑 ${esc(t('Delete'))}</button>` : ''}</div></div>`).join('')}</div>`;
 }
 function bindTaskRows(el) {
   $$('[data-task]', el).forEach((r) => r.addEventListener('click', (e) => {
@@ -347,7 +347,15 @@ function bindTaskRows(el) {
     openTask(id);
   }));
   $$('[data-suball]', el).forEach((b) => b.addEventListener('click', () => { ui.subAll = !ui.subAll; ui.subOpenMap = {}; remember(); render(); }));
-  $$('[data-subof]', el).forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('input')) openTask(r.dataset.subof); }));
+  $$('[data-subof]', el).forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('input,button')) openTask(r.dataset.subof); }));
+  $$('[data-subkill]', el).forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const tid = b.closest('[data-subof]').dataset.subof, sid = b.dataset.subkill;
+    const x = C.subtasksOf(byId('tasks', tid)).find((y) => y.id === sid);
+    confirmBox(t('Delete the subtask "{title}"?', { title: x?.title || '' }), async () => {
+      try { await C.save('tasks', tid, { subtasks: { [sid]: C.deleteField() } }); toast(t('Subtask deleted.')); } catch (er) { toast(errMsg(er), true); }
+    });
+  }));
   $$('[data-subtick]', el).forEach((c) => c.addEventListener('change', async () => {
     const tid = c.closest('[data-subof]').dataset.subof;
     try { await C.updateSubtask(tid, c.dataset.subtick, { done: c.checked, doneAt: c.checked ? today() : null }); } catch (er) { c.checked = !c.checked; toast(errMsg(er), true); render(); }
@@ -534,7 +542,7 @@ function subtaskSection(tk) {
       <span class="sub-t ${edit ? 'link' : ''}" ${edit ? `data-subedit="${esc(x.id)}"` : ''}>${esc(x.title)}</span>
       ${x.assigneeId ? avatar(byId('members', x.assigneeId)) : ''}
       ${x.due ? `<span class="small nowrap ${!x.done && x.due < td ? 'red' : 'muted'}">${esc(fmtDate(x.due, true))}</span>` : ''}
-      ${edit ? `<button class="sbtn" data-subdel="${esc(x.id)}" title="${esc(t('Delete'))}">✕</button>` : ''}</div>`).join('')}
+      ${edit ? `<button class="sub-del" data-subdel="${esc(x.id)}" title="${esc(t('Delete subtask'))}" aria-label="${esc(t('Delete subtask'))}">🗑</button>` : ''}</div>`).join('')}
     ${edit ? `<div class="sub-add"><input type="text" id="subTitle" maxlength="200" placeholder="${esc(t('Add a subtask...'))}">
       <select id="subWho" title="${esc(t('Assignee'))}">${options(ids.map((id) => [id, memberName(id)]), '', { empty: t('No one') })}</select>
       <input type="date" id="subDue" title="${esc(t('Due date'))}" value="${esc(tk.dueDate || '')}">
@@ -566,7 +574,10 @@ function bindSubtasks(dr, tk) {
   $('#subTitle', dr)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
   const putOne = async (sid, ch) => { try { await C.updateSubtask(tk.id, sid, ch); redrawSubtasks(dr, tk.id); } catch (e) { toast(errMsg(e), true); redrawSubtasks(dr, tk.id); } };
   $$('[data-subdone]', dr).forEach((c) => c.addEventListener('change', () => putOne(c.dataset.subdone, { done: c.checked, doneAt: c.checked ? today() : null })));
-  $$('[data-subdel]', dr).forEach((b) => b.addEventListener('click', () => put({ [b.dataset.subdel]: C.deleteField() })));
+  $$('[data-subdel]', dr).forEach((b) => b.addEventListener('click', () => {
+    const x = C.subtasksOf(byId('tasks', tk.id)).find((y) => y.id === b.dataset.subdel);
+    confirmBox(t('Delete the subtask "{title}"?', { title: x?.title || '' }), () => put({ [b.dataset.subdel]: C.deleteField() }));
+  }));
   $$('[data-subedit]', dr).forEach((el) => el.addEventListener('click', () => {
     const x = C.subtasksOf(tk).find((y) => y.id === el.dataset.subedit);
     if (!x) return;

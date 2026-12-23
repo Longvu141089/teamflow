@@ -1647,6 +1647,13 @@ function dashCat(tk) {
 }
 function periodRange(kind, anchor) {
   const d = C.parse(anchor);
+  if (kind === 'week') {
+    const s = C.startOfWeek(anchor), e = addDays(s, 6);
+    // ISO week number: the week that holds Thursday decides the year
+    const th = C.parse(addDays(s, 3)), jan1 = new Date(th.getFullYear(), 0, 1);
+    const wn = Math.floor(Math.round((th - jan1) / 864e5) / 7) + 1;
+    return [s, e, `${t('Week')} ${wn} · ${fmtDate(s)} – ${fmtDate(e)}`];
+  }
   if (kind === 'year') return [`${d.getFullYear()}-01-01`, `${d.getFullYear()}-12-31`, String(d.getFullYear())];
   if (kind === 'quarter') {
     const q = Math.floor(d.getMonth() / 3);
@@ -1747,7 +1754,7 @@ function viewDashboard(main) {
   main.innerHTML = `
     <div class="page-head"><div class="grow"><h1>${esc(t('Dashboard'))}</h1><div class="subtitle">${esc(t('Tasks with a due date in the selected period'))}</div></div></div>
     <div class="filters">
-      <div class="seg" id="dKind">${[['month', t('Month')], ['quarter', t('Quarter')], ['year', t('Year')]].map(([k, l]) => `<button data-k="${k}" class="${kind === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>
+      <div class="seg" id="dKind">${[['week', t('Week')], ['month', t('Month')], ['quarter', t('Quarter')], ['year', t('Year')]].map(([k, l]) => `<button data-k="${k}" class="${kind === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>
       <button class="btn icon" id="dPrev">←</button><b style="min-width:120px;text-align:center">${esc(label)}</b><button class="btn icon" id="dNext">→</button><button class="btn sm" id="dNow">${esc(t('Current'))}</button>
       ${memberView ? (team ? `<span class="chip">${esc(byId('teams', team)?.name || '')}</span>` : '') : `<select id="dTeam">${options(teams().map((x) => [x.id, x.name]), team, { empty: t('All teams') })}</select>`}
       <select id="dProj">${options(projects().map((p) => [p.id, p.name]), proj, { empty: t('All projects') })}</select>
@@ -1794,6 +1801,7 @@ function viewDashboard(main) {
       </tbody></table></div></div>`;
   const shift = (n) => {
     const d = C.parse(anchor);
+    if (kind === 'week') { ui.dAnchor = addDays(C.startOfWeek(anchor), 7 * n); remember(); render(); return; }
     if (kind === 'year') d.setFullYear(d.getFullYear() + n); else d.setMonth(d.getMonth() + (kind === 'quarter' ? 3 * n : n), 1);
     ui.dAnchor = C.ymd(d); remember(); render();
   };

@@ -498,3 +498,11 @@ path.click:hover, i.click:hover { opacity: .8; }
 .tpl-pick { background: #f6f4ff; border: 1px dashed #cfc4fb; border-radius: 8px; padding: 8px 10px; }
 .tpl-desc { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cat-card .card-head { flex-wrap: wrap; }
+
+/* dashboard: one-person slice */
+.dash-person { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin: -4px 0 12px; }
+.hbar-row .btn.icon.sm { padding: 0 4px; font-size: 12px; line-height: 18px; margin-left: 4px; }
+
+.dash-cap .cap-row.dcap { grid-template-columns: minmax(120px, 1.1fr) 2fr minmax(110px, auto); }
+.dash-cap .cap-row.dcap .person.link { cursor: pointer; }
+@media (max-width: 700px) { .dash-cap .cap-row.dcap { grid-template-columns: 1fr; } }

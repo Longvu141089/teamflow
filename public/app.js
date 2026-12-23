@@ -1463,22 +1463,30 @@ function wfTeams(el, act) {
   $$('[data-editteam]', el).forEach((b) => b.addEventListener('click', () => teamModal(byId('teams', b.dataset.editteam))));
 }
 
+// one person's capacity in a date range: available hours (minus weekdays on leave), planned work, hours logged
+function capOf(m, from, to) {
+  const workDays = C.workdays(from, to);
+  let offDays = 0;
+  for (let d = from; d <= to; d = addDays(d, 1)) if (!C.isWeekend(d) && C.offOn(m.id, d)) offDays++;
+  const avail = Math.max(0, (m.weeklyHours ?? 40) * (workDays - offDays) / 5);
+  const planned = C.plannedHours(m.id, from, to);
+  const logged = rows('timelogs').filter((l) => l.memberId === m.id && l.date >= from && l.date <= to).reduce((s, l) => s + Number(l.hours || 0), 0);
+  const util = avail ? planned / avail : planned > 0 ? 9 : 0;
+  return { m, offDays, avail, planned, logged, util };
+}
+function capBar(util, tip) {
+  const pct = Math.round(util * 100);
+  return `<div class="cap-bar ${util > 1 ? 'over' : util < 0.5 ? 'low' : ''}" data-tip="${esc(tip)}"><i style="width:${Math.min(100, pct / 1.5)}%"></i><span class="tick" style="left:${100 / 1.5}%"></span></div>`;
+}
 function wfCapacity(el) {
   const monthMode = ui.capMode === 'month';
   const wk = monthMode ? C.startOfMonth(ui.capMonth || today()) : ui.capWeek || C.startOfWeek(today());
   const wkEnd = monthMode ? C.endOfMonth(wk) : addDays(wk, 6);
-  const workDays = C.workdays(wk, wkEnd);
   const team = ui.capTeam ?? (C.isSup() ? C.myTeam() : '');
   const list = activeMembers().filter((m) => !team || m.teamId === team);
   const data = list.map((m) => {
-    let offDays = 0;
-    for (let d = wk; d <= wkEnd; d = addDays(d, 1)) if (!C.isWeekend(d) && C.offOn(m.id, d)) offDays++;
-    const avail = Math.max(0, (m.weeklyHours ?? 40) * (workDays - offDays) / 5);
-    const planned = C.plannedHours(m.id, wk, wkEnd);
-    const logged = rows('timelogs').filter((l) => l.memberId === m.id && l.date >= wk && l.date <= wkEnd).reduce((s, l) => s + Number(l.hours || 0), 0);
-    const util = avail ? planned / avail : planned > 0 ? 9 : 0;
     const open = tasks().filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); }).length;
-    return { m, offDays, avail, planned, logged, util, open };
+    return { ...capOf(m, wk, wkEnd), open };
   }).sort((a, b) => b.util - a.util);
   const over = data.filter((d) => d.util > 1).length, idle = data.filter((d) => d.open === 0).length;
   const periodLabel = monthMode ? C.parse(wk).toLocaleDateString(lang() === 'vi' ? 'vi-VN' : 'en-GB', { month: 'long', year: 'numeric' }) : `${fmtDate(wk, true)} – ${fmtDate(wkEnd, true)}`;
@@ -1650,21 +1658,31 @@ function periodRange(kind, anchor) {
 function viewDashboard(main) {
   const kind = ui.dKind || 'month';
   const anchor = ui.dAnchor || today();
-  const team = ui.dTeam ?? (C.isSup() ? C.myTeam() || '' : '');
+  // a Member sees only their own team (or only themselves when they have no team); hidden in the page only, like other team views
+  const memberView = !C.isManager();
+  const team = memberView ? C.myTeam() || '' : ui.dTeam ?? (C.isSup() ? C.myTeam() || '' : '');
   const proj = ui.dProj || '';
   const [from, to, label] = periodRange(kind, anchor);
+  // person slice: everything below counts only this person's own part of each task
+  const memChoices = activeMembers().filter((m) => (memberView && !team ? m.id === S.me.id : !team || m.teamId === team)).sort((a, b) => a.name.localeCompare(b.name));
+  if (ui.dMem && !memChoices.some((m) => m.id === ui.dMem)) ui.dMem = '';
+  const mem = memberView && !team ? S.me.id : ui.dMem || '';
+  const memRec = mem ? byId('members', mem) : null;
+  const catOf = (tk) => (mem ? partCat(tk, C.partOf(tk, mem)) : dashCat(tk));
   const inTeam = (tk) => !team || tk.teamId === team || C.assigneeIds(tk).some((id) => byId('members', id)?.teamId === team);
-  const scoped = tasks().filter((tk) => tk.dueDate && tk.dueDate >= from && tk.dueDate <= to && inTeam(tk) && (!proj || tk.projectId === proj));
+  const scoped = tasks().filter((tk) => tk.dueDate && tk.dueDate >= from && tk.dueDate <= to && (mem ? C.partOf(tk, mem) : inTeam(tk)) && (!proj || tk.projectId === proj));
   const counts = Object.fromEntries(DASH_CATS.map(([k]) => [k, 0]));
-  scoped.forEach((tk) => { counts[dashCat(tk)]++; });
-  const missed = scoped.filter(C.missedDeadline).sort((a, b) => C.daysLate(b) - C.daysLate(a));
+  scoped.forEach((tk) => { counts[catOf(tk)]++; });
+  const isMissed = (tk) => ['overdue', 'late'].includes(catOf(tk));
+  const missed = scoped.filter(mem ? isMissed : C.missedDeadline).sort((a, b) => C.daysLate(b) - C.daysLate(a));
   const unassignedTasks = scoped.filter((tk) => !C.assigneeIds(tk).length && !C.isDone(tk));
-  const people = activeMembers().filter((m) => m.role !== 'leader' && (!team || m.teamId === team));
+  const people = mem ? [memRec] : activeMembers().filter((m) => m.role !== 'leader' && (!team || m.teamId === team));
   const idlePeople = people.filter((m) => !tasks().some((tk) => { const pt = C.partOf(tk, m.id); return pt && !C.partDone(pt); }));
   const noPeriodWork = people.filter((m) => !scoped.some((tk) => C.isAssigned(tk, m.id)));
   const done = counts.ontime + counts.late;
   const onTimeRate = done ? Math.round((counts.ontime / done) * 100) : null;
-  const hours = rows('timelogs').filter((l) => l.date >= from && l.date <= to && (!team || l.teamId === team) && (!proj || l.projectId === proj)).reduce((s, l) => s + Number(l.hours || 0), 0);
+  const periodLogs = rows('timelogs').filter((l) => l.date >= from && l.date <= to && (mem ? l.memberId === mem : !team || l.teamId === team) && (!proj || l.projectId === proj));
+  const hours = periodLogs.reduce((s, l) => s + Number(l.hours || 0), 0);
   // per person
   const perPerson = people.map((m) => {
     const c = Object.fromEntries(DASH_CATS.map(([k]) => [k, 0]));
@@ -1676,11 +1694,37 @@ function viewDashboard(main) {
   const projIds = [...new Set(scoped.map((x) => x.projectId))];
   const perProj = projIds.map((id) => {
     const c = Object.fromEntries(DASH_CATS.map(([k]) => [k, 0]));
-    scoped.filter((tk) => tk.projectId === id).forEach((tk) => c[dashCat(tk)]++);
+    scoped.filter((tk) => tk.projectId === id).forEach((tk) => c[catOf(tk)]++);
     return { p: byId('projects', id), c, total: Object.values(c).reduce((a, b) => a + b, 0) };
   }).sort((a, b) => b.total - a.total);
   const maxJ = Math.max(1, ...perProj.map((x) => x.total));
   const stackBar = (c, total, max, name, key) => `<div class="stack" style="width:${(total / max) * 100}%">${DASH_CATS.filter(([k]) => c[k]).map(([k, l, col]) => `<i class="click" data-seg="${esc(key + '|' + k)}" style="flex:${c[k]};background:${col}" data-tip="${esc(`<b>${esc(name)}</b><br>${esc(t(l))}: ${c[k]}`)}"></i>`).join('')}</div>`;
+  const openWork = mem ? tasks().filter((tk) => { const pt = C.partOf(tk, mem); return pt && !C.partDone(pt) && (!proj || tk.projectId === proj); }).sort(sortTasks) : [];
+  const openHours = openWork.reduce((sum, tk) => sum + Number(C.partOf(tk, mem).hours || 0), 0);
+  const allocHours = scoped.reduce((sum, tk) => sum + Number(C.partOf(tk, mem)?.hours || 0), 0);
+  const hoursByProj = {};
+  periodLogs.forEach((l) => { hoursByProj[l.projectId || ''] = (hoursByProj[l.projectId || ''] || 0) + Number(l.hours || 0); });
+  const hpList = Object.entries(hoursByProj).sort((a, b) => b[1] - a[1]);
+  const maxH = Math.max(1, ...hpList.map((x) => x[1]));
+  // capacity over the dashboard period, by team and by person
+  const capPeople = mem ? [memRec] : activeMembers().filter((m) => !team || m.teamId === team);
+  const capData = capPeople.map((m) => capOf(m, from, to)).sort((a, b) => b.util - a.util);
+  const capTeams = teams().filter((tm) => (mem ? tm.id === memRec.teamId : !team || tm.id === team)).map((tm) => {
+    const ds = activeMembers().filter((m) => m.teamId === tm.id).map((m) => capOf(m, from, to));
+    const avail = ds.reduce((a, d) => a + d.avail, 0), planned = ds.reduce((a, d) => a + d.planned, 0), logged = ds.reduce((a, d) => a + d.logged, 0);
+    return { tm, n: ds.length, avail, planned, logged, over: ds.filter((d) => d.util > 1).length, util: avail ? planned / avail : planned > 0 ? 9 : 0 };
+  }).filter((x) => x.n).sort((a, b) => b.util - a.util);
+  const capTip = (name, d) => `<b>${esc(name)}</b><br>${esc(t('Planned'))}: ${fmtHours(d.planned)}<br>${esc(t('Available'))}: ${fmtHours(d.avail)}<br>${esc(t('Logged'))}: ${fmtHours(d.logged)}`;
+  const capNums = (d) => `<span class="small"><b class="${d.util > 1 ? 'red' : ''}">${Math.round(d.util * 100)}%</b> · ${fmtHours(d.planned)} / ${fmtHours(d.avail)}<br><span class="muted">${esc(t('Logged'))} ${fmtHours(d.logged)}</span></span>`;
+  const capCard = `<div class="card" style="margin-top:16px"><div class="card-head"><h2>${esc(t('Capacity'))}</h2><span class="small muted">${esc(label)}</span></div>
+    <div class="legend" style="margin-bottom:8px"><span><span class="sw" style="background:#257de0"></span>${esc(t('Planned work'))}</span><span><span class="sw" style="background:#d92d2e"></span>${esc(t('Over 100% of available hours'))}</span><span><span class="sw" style="background:#111418;width:3px"></span>${esc(t('100% line'))}</span></div>
+    <div class="grid g2 dash-cap">
+      <div><h3 class="small muted" style="margin-bottom:6px">${esc(t('By team'))}</h3>
+        ${capTeams.map((x) => `<div class="cap-row dcap"><span class="person link" data-capteam="${esc(x.tm.id)}"><span><b>${esc(x.tm.name)}</b><br><span class="small muted">${x.n} ${esc(t('people'))}${x.over ? ` · <span class="red">⚠ ${x.over} ${esc(t('over-allocated'))}</span>` : ''}</span></span></span>${capBar(x.util, capTip(x.tm.name, x))}${capNums(x)}</div>`).join('') || `<div class="muted small">-</div>`}</div>
+      <div><h3 class="small muted" style="margin-bottom:6px">${esc(t('By person'))}</h3>
+        ${capData.map((d) => `<div class="cap-row dcap"><span class="person link" data-dashmem="${esc(d.m.id)}">${avatar(d.m)}<span><b>${esc(d.m.name)}</b><br><span class="small muted">${esc(byId('teams', d.m.teamId)?.name || t('No team'))}${d.offDays ? ` · 🌴 ${d.offDays} ${esc(t('days off'))}` : ''}</span></span></span>${capBar(d.util, capTip(d.m.name, d))}${capNums(d)}</div>`).join('') || `<div class="muted small">-</div>`}</div>
+    </div>
+    <p class="small muted">${esc(t('Planned = remaining estimate of each open task, spread evenly over its working days. Approved leave lowers available hours. The bar scale goes to 150%.'))}</p></div>`;
   const legend = `<div class="legend">${DASH_CATS.map(([k, l, col]) => `<span><span class="sw" style="background:${col}"></span>${esc(t(l))}</span>`).join('')}</div>`;
 
   main.innerHTML = `
@@ -1688,39 +1732,47 @@ function viewDashboard(main) {
     <div class="filters">
       <div class="seg" id="dKind">${[['month', t('Month')], ['quarter', t('Quarter')], ['year', t('Year')]].map(([k, l]) => `<button data-k="${k}" class="${kind === k ? 'on' : ''}">${esc(l)}</button>`).join('')}</div>
       <button class="btn icon" id="dPrev">←</button><b style="min-width:120px;text-align:center">${esc(label)}</b><button class="btn icon" id="dNext">→</button><button class="btn sm" id="dNow">${esc(t('Current'))}</button>
-      <select id="dTeam">${options(teams().map((x) => [x.id, x.name]), team, { empty: t('All teams') })}</select>
+      ${memberView ? (team ? `<span class="chip">${esc(byId('teams', team)?.name || '')}</span>` : '') : `<select id="dTeam">${options(teams().map((x) => [x.id, x.name]), team, { empty: t('All teams') })}</select>`}
       <select id="dProj">${options(projects().map((p) => [p.id, p.name]), proj, { empty: t('All projects') })}</select>
+      ${memberView && !team ? '' : `<select id="dMem">${options(memChoices.map((m) => [m.id, m.name]), mem, { empty: memberView ? t('Whole team') : t('All people') })}</select>`}
     </div>
+    ${memRec ? `<div class="dash-person">${avatar(memRec)}<div class="grow"><b>${esc(memRec.name)}</b><div class="small muted">${esc(roleLabel(memRec.role))} · ${esc(byId('teams', memRec.teamId)?.name || t('No team'))}</div></div>
+      <span class="small muted">${esc(t('Counts only this person\'s own part of each task.'))}</span>${memberView && !team ? '' : `<button class="btn sm" id="dMemClear">✕ ${esc(memberView ? t('Whole team') : t('All people'))}</button>`}</div>` : ''}
     <div class="stat-strip">
       <div class="kpi click" data-kpi="all"><span class="lbl">${esc(t('Tasks due in period'))}</span><span class="val">${scoped.length}</span></div>
       <div class="kpi click" data-kpi="open"><span class="lbl"><span class="sw" style="background:#257de0"></span>${esc(t('In progress'))}</span><span class="val">${counts.progress}</span><span class="sub">${counts.todo} ${esc(t('not started'))}</span></div>
       <div class="kpi click" data-kpi="done"><span class="lbl"><span class="sw" style="background:#0a8a2a"></span>${esc(t('Completed'))}</span><span class="val">${done}</span><span class="sub">${onTimeRate === null ? '-' : esc(t('{n}% on time', { n: onTimeRate }))}</span></div>
       <div class="kpi click ${missed.length ? 'alert' : ''}" data-kpi="missed"><span class="lbl">⚠ ${esc(t('Missed deadline'))}</span><span class="val">${missed.length}</span><span class="sub">${counts.overdue} ${esc(t('still open'))} · ${counts.late} ${esc(t('finished late'))}</span></div>
-      <div class="kpi click" data-kpi="unassigned"><span class="lbl">${esc(t('Unassigned tasks'))}</span><span class="val">${unassignedTasks.length}</span></div>
-      <div class="kpi click" data-kpi="idle"><span class="lbl">${esc(t('People with no open tasks'))}</span><span class="val">${idlePeople.length}</span><span class="sub">${esc(t('of {n}', { n: people.length }))}</span></div>
+      ${mem ? `<div class="kpi click" data-kpi="openwork"><span class="lbl">${esc(t('Open tasks now'))}</span><span class="val">${openWork.length}</span><span class="sub">${fmtHours(openHours)} ${esc(t('allocated'))}</span></div>
+      <div class="kpi"><span class="lbl">${esc(t('Hours allocated in period'))}</span><span class="val">${fmtHours(allocHours)}</span></div>` : `<div class="kpi click" data-kpi="unassigned"><span class="lbl">${esc(t('Unassigned tasks'))}</span><span class="val">${unassignedTasks.length}</span></div>
+      <div class="kpi click" data-kpi="idle"><span class="lbl">${esc(t('People with no open tasks'))}</span><span class="val">${idlePeople.length}</span><span class="sub">${esc(t('of {n}', { n: people.length }))}</span></div>`}
       <div class="kpi click" data-kpi="hours"><span class="lbl">${esc(t('Hours logged'))}</span><span class="val">${fmtHours(hours)}</span></div>
     </div>
     <div class="small muted" style="margin:-6px 0 12px">💡 ${esc(t('Click a card, a chart segment, a person or a project to see the details.'))}</div>
     <div class="grid g2">
       <div class="card"><div class="card-head"><h2>${esc(t('Task status'))}</h2></div>${donut(counts, scoped.length)}</div>
-      <div class="card"><div class="card-head"><h2>${esc(t('Who is unassigned'))}</h2></div>
+      ${mem ? `<div class="card"><div class="card-head"><h2>${esc(t('Open tasks now'))}</h2><span class="count-badge">${openWork.length}</span></div>
+        <div class="due-list">${openWork.slice(0, 10).map((tk) => { const pt = C.partOf(tk, mem); return `<div class="due-item" data-task="${esc(tk.id)}">${statusIcon(pt.status)}<div class="body"><div class="t">${esc(tk.title)}</div><div class="s">${esc(byId('projects', tk.projectId)?.name || '')} · ${fmtHours(pt.hours)}</div></div><span class="d ${C.partOverdue(tk, pt) ? 'red' : ''}">${esc(fmtDate(tk.dueDate))}</span></div>`; }).join('') || `<span class="muted small">${esc(t('Nothing here.'))}</span>`}
+        ${openWork.length > 10 ? `<button class="btn sm" data-kpi="openwork" style="margin-top:8px">${esc(t('Show all'))} (${openWork.length})</button>` : ''}</div></div>` : `<div class="card"><div class="card-head"><h2>${esc(t('Who is unassigned'))}</h2></div>
         <h3 class="small muted" style="margin-bottom:4px">${esc(t('People with no open tasks right now'))} (${idlePeople.length})</h3>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">${idlePeople.map((m) => `<span class="chip click" data-member="${esc(m.id)}" style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px 3px 3px">${avatar(m)}${esc(m.name)}</span>`).join('') || `<span class="muted small">${esc(t('Everyone has work.'))}</span>`}</div>
         <h3 class="small muted" style="margin-bottom:4px">${esc(t('People with no task due in this period'))} (${noPeriodWork.length})</h3>
         <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">${noPeriodWork.map((m) => `<span class="chip click" data-member="${esc(m.id)}">${esc(m.name)}</span>`).join('') || `<span class="muted small">-</span>`}</div>
         <h3 class="small muted" style="margin-bottom:4px">${esc(t('Tasks without an assignee'))} (${unassignedTasks.length})</h3>
         <div class="due-list">${unassignedTasks.slice(0, 8).map((tk) => `<div class="due-item" data-task="${esc(tk.id)}">${statusIcon(tk.status)}<div class="body"><div class="t">${esc(tk.title)}</div><div class="s">${esc(byId('projects', tk.projectId)?.name || '')}</div></div><span class="d ${C.isOverdue(tk) ? 'red' : ''}">${esc(fmtDate(tk.dueDate))}</span></div>`).join('') || `<span class="muted small">-</span>`}</div>
-      </div>
+      </div>`}
     </div>
     <div class="grid g2" style="margin-top:16px">
-      <div class="card"><div class="card-head"><h2>${esc(t('Tasks by person'))}</h2></div>${legend}<div style="margin-top:10px">
-        ${perPerson.map((x) => `<div class="hbar-row"><span class="nm link" data-member="${esc(x.m.id)}">${esc(x.m.name)}</span>${stackBar(x.c, x.total, maxP, x.m.name, 'm:' + x.m.id)}<span class="small right">${x.total}</span></div>`).join('') || `<div class="muted">-</div>`}</div></div>
+      ${mem ? `<div class="card"><div class="card-head"><h2>${esc(t('Hours logged by project'))}</h2><span class="count-badge">${fmtHours(hours)}</span></div><div style="margin-top:10px">
+        ${hpList.map(([pid, h]) => `<div class="hbar-row"><span class="nm link" data-proj="${esc(pid)}">${esc(byId('projects', pid)?.name || '?')}</span><div class="stack" style="width:${(h / maxH) * 100}%"><i style="flex:1;background:#257de0"></i></div><span class="small right">${fmtHours(h)}</span></div>`).join('') || `<div class="muted">${esc(t('No hours logged in this period.'))}</div>`}</div></div>` : `<div class="card"><div class="card-head"><h2>${esc(t('Tasks by person'))}</h2></div>${legend}<div style="margin-top:10px">
+        ${perPerson.map((x) => `<div class="hbar-row"><span class="nm link" data-member="${esc(x.m.id)}">${esc(x.m.name)}</span>${stackBar(x.c, x.total, maxP, x.m.name, 'm:' + x.m.id)}<span class="small right">${x.total} <button class="btn icon sm" data-dashmem="${esc(x.m.id)}" title="${esc(t('Dashboard for this person'))}">📊</button></span></div>`).join('') || `<div class="muted">-</div>`}</div></div>`}
       <div class="card"><div class="card-head"><h2>${esc(t('Tasks by project'))}</h2></div>${legend}<div style="margin-top:10px">
         ${perProj.map((x) => `<div class="hbar-row"><span class="nm link" data-proj="${esc(x.p?.id || '')}">${esc(x.p?.name || '?')}</span>${stackBar(x.c, x.total, maxJ, x.p?.name || '', 'p:' + (x.p?.id || ''))}<span class="small right">${x.total}</span></div>`).join('') || `<div class="muted">-</div>`}</div></div>
     </div>
+    ${capCard}
     <div class="card" style="margin-top:16px"><div class="card-head"><h2 class="red">⚠ ${esc(t('Missed deadline: details'))}</h2><span class="count-badge red">${missed.length}</span></div>
       <div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Task'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Assignee'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Due'))}</th><th>${esc(t('Status'))}</th><th class="right">${esc(t('Days late'))}</th><th>${esc(t('Effort'))}</th></tr></thead><tbody>
-      ${missed.map((tk) => `<tr class="click" data-task="${esc(tk.id)}"><td><b>${esc(tk.title)}</b></td><td><span class="link" data-proj="${esc(tk.projectId)}">${projectTag(byId('projects', tk.projectId))}</span></td><td>${missedPeople(tk).map((id) => `<span class="link" data-member="${esc(id)}">${person(id)}</span>`).join('<br>') || person(null)}</td><td>${flag(tk.priority)}</td><td class="red nowrap">${esc(fmtDate(tk.dueDate, true))}</td>
+      ${missed.map((tk) => `<tr class="click" data-task="${esc(tk.id)}"><td><b>${esc(tk.title)}</b></td><td><span class="link" data-proj="${esc(tk.projectId)}">${projectTag(byId('projects', tk.projectId))}</span></td><td>${(mem ? [mem] : missedPeople(tk)).map((id) => `<span class="link" data-member="${esc(id)}">${person(id)}</span>`).join('<br>') || person(null)}</td><td>${flag(tk.priority)}</td><td class="red nowrap">${esc(fmtDate(tk.dueDate, true))}</td>
         <td>${C.isDone(tk) ? `${esc(t('Finished'))} ${esc(fmtDate(tk.completedAt))}` : `${statusIcon(tk.status)} ${esc(statusLabel(tk.status))}`}</td><td class="right"><b class="red">${C.daysLate(tk)}</b></td><td>${effort(tk.effort)}</td></tr>`).join('') || `<tr><td colspan="8" class="empty">${esc(t('No missed deadlines in this period.'))} 🎉</td></tr>`}
       </tbody></table></div></div>`;
   const shift = (n) => {
@@ -1732,28 +1784,33 @@ function viewDashboard(main) {
   $('#dPrev', main).addEventListener('click', () => shift(-1));
   $('#dNext', main).addEventListener('click', () => shift(1));
   $('#dNow', main).addEventListener('click', () => { ui.dAnchor = null; remember(); render(); });
-  $('#dTeam', main).addEventListener('change', (e) => { ui.dTeam = e.target.value; remember(); render(); });
+  $('#dTeam', main)?.addEventListener('change', (e) => { ui.dTeam = e.target.value; remember(); render(); });
   $('#dProj', main).addEventListener('change', (e) => { ui.dProj = e.target.value; remember(); render(); });
+  $('#dMem', main)?.addEventListener('change', (e) => { ui.dMem = e.target.value; remember(); render(); });
+  $('#dMemClear', main)?.addEventListener('click', () => { ui.dMem = ''; remember(); render(); });
   // drill-down: every card, chart segment, person and project opens what it counts
   const catLabel = (k) => t(DASH_CATS.find((x) => x[0] === k)[1]);
   const kpi = {
     all: () => drillTasks(t('Tasks due in period'), scoped),
-    open: () => drillTasks(t('In progress') + ' / ' + t('not started'), scoped.filter((tk) => ['progress', 'todo'].includes(dashCat(tk)))),
-    done: () => drillTasks(t('Completed'), scoped.filter(C.isDone)),
+    open: () => drillTasks(t('In progress') + ' / ' + t('not started'), scoped.filter((tk) => ['progress', 'todo'].includes(catOf(tk)))),
+    done: () => drillTasks(t('Completed'), scoped.filter((tk) => ['ontime', 'late'].includes(catOf(tk)))),
+    openwork: () => drillTasks(`${memRec?.name || ''} · ${t('Open tasks now')}`, openWork),
     missed: () => drillTasks(t('Missed deadline'), missed),
     unassigned: () => drillTasks(t('Unassigned tasks'), unassignedTasks),
     idle: () => drillPeople(t('People with no open tasks'), idlePeople),
     hours: () => { location.hash = '#/time'; },
   };
   $$('[data-kpi]', main).forEach((el) => el.addEventListener('click', () => kpi[el.dataset.kpi]()));
-  $$('[data-cat]', main).forEach((el) => el.addEventListener('click', () => drillTasks(catLabel(el.dataset.cat), scoped.filter((tk) => dashCat(tk) === el.dataset.cat))));
+  $$('[data-cat]', main).forEach((el) => el.addEventListener('click', () => drillTasks(catLabel(el.dataset.cat), scoped.filter((tk) => catOf(tk) === el.dataset.cat))));
   $$('[data-seg]', main).forEach((el) => el.addEventListener('click', () => {
     const [key, k] = el.dataset.seg.split('|');
     const [kind2, id] = key.split(':');
     if (kind2 === 'm') drillTasks(`${memberName(id)} · ${catLabel(k)}`, scoped.filter((tk) => { const pt = C.partOf(tk, id); return pt && partCat(tk, pt) === k; }));
-    else drillTasks(`${byId('projects', id)?.name || ''} · ${catLabel(k)}`, scoped.filter((tk) => tk.projectId === id && dashCat(tk) === k));
+    else drillTasks(`${byId('projects', id)?.name || ''} · ${catLabel(k)}`, scoped.filter((tk) => tk.projectId === id && catOf(tk) === k));
   }));
   $$('[data-member]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); drillMember(el.dataset.member, scoped, label); }));
+  if (!memberView) $$('[data-capteam]', main).forEach((el) => el.addEventListener('click', () => { ui.dTeam = el.dataset.capteam; ui.dMem = ''; remember(); render(); }));
+  $$('[data-dashmem]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); ui.dMem = el.dataset.dashmem; remember(); render(); }));
   $$('[data-proj]', main).forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); if (el.dataset.proj) location.hash = `#/projects/${el.dataset.proj}`; }));
   $$('[data-task]', main).forEach((r) => r.addEventListener('click', () => openTask(r.dataset.task)));
 }

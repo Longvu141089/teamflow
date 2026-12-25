@@ -876,7 +876,7 @@ function viewProjects(main, r) {
       <select id="pStatus">${options([['open', t('All open')], ['', t('All statuses')], ...PROJECT_STATUSES.map((s) => [s, projectStatusLabel(s)])], st)}</select>
       <select id="pTeam">${options(teams().map((x) => [x.id, x.name]), tm, { empty: t('All teams') })}</select>
     </div>
-    ${drafts.length ? `<div class="card" style="margin-bottom:16px;border-style:dashed"><div class="card-head"><h2>📝 ${esc(t('Drafts'))}</h2><span class="count-badge">${drafts.length}</span><span class="grow"></span><span class="small muted">${esc(t('Only Leaders and Supervisors see drafts. Publish one when it is ready.'))}</span></div><div class="proj-grid">${drafts.map(projectCard).join('')}</div></div>` : ''}
+    ${drafts.length ? `<div class="card" style="margin-bottom:16px;border-style:dashed"><div class="card-head"><h2>📝 ${esc(t('Drafts'))}</h2><span class="count-badge">${drafts.length}</span><span class="grow"></span><span class="small muted">${esc(t('Only you see your drafts and their tasks. Publish one when it is ready.'))}</span></div><div class="proj-grid">${drafts.map(projectCard).join('')}</div></div>` : ''}
     <div id="pBody"></div>`;
   $$('.card [data-proj]', main).forEach((c) => c.addEventListener('click', () => { location.hash = `#/projects/${c.dataset.proj}`; }));
   const body = $('#pBody', main);
@@ -982,6 +982,7 @@ function projectModal(p) {
       <label class="field">${esc(t('Due date'))}<input type="date" name="dueDate" value="${esc(p?.dueDate || addDays(today(), 30))}"></label>
       <label class="field full">${esc(t('Color'))}<div style="display:flex;gap:8px">${PALETTE.map((c) => `<label style="cursor:pointer"><input type="radio" name="color" value="${c}" ${(p?.color || PALETTE[0]) === c ? 'checked' : ''} style="display:none"><span class="avatar" style="background:${c};outline:${(p?.color || PALETTE[0]) === c ? '3px solid #111418' : 'none'}" onclick="this.parentElement.parentElement.querySelectorAll('.avatar').forEach(a=>a.style.outline='none');this.style.outline='3px solid #111418'"></span></label>`).join('')}</div></label>
       <label class="field full">${esc(t('Notes'))}<textarea name="notes">${esc(p?.notes || '')}</textarea></label>
+      ${editing ? '' : `<label class="field full" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" name="asDraft" checked style="width:auto"> ${esc(t('Save as draft: only you see it (and its tasks) until you publish it'))}</label>`}
     </div>`,
     extraButtons: editing ? `<button type="button" class="btn danger" id="delProj">${esc(t('Delete project'))}</button>` : '',
     onOpen: (f) => $('#delProj', f)?.addEventListener('click', () => confirmBox(t('Delete this project and hide all its tasks?'), async () => { await C.remove('projects', p.id); location.hash = '#/projects'; })),
@@ -998,7 +999,7 @@ function projectModal(p) {
         } else await C.save('projects', p.id, data);
       } else {
         const ph = [['Preparation', '#6a4ce2'], ['Execution', '#ee7fac'], ['Closing', '#00b894']].map(([n, c], i) => ({ id: 'ph' + Date.now().toString(36) + i, name: t(n), color: c }));
-        const id = await C.save('projects', null, { ...data, phases: ph, createdAt: Date.now(), createdBy: S.me.id });
+        const id = await C.save('projects', null, { ...data, phases: ph, draft: !!fd.asDraft, createdAt: Date.now(), createdBy: S.me.id });
         location.hash = `#/projects/${id}`;
       }
     },
@@ -1007,7 +1008,7 @@ function projectModal(p) {
 
 function viewProject(main, id, tab) {
   const p = byId('projects', id);
-  if (!p || p.del || (p.draft && !C.canManageProject(p)) || (!p.draft && !projects().some((x) => x.id === p.id))) { main.innerHTML = `<div class="card empty">${esc(t('Project not found.'))} <a href="#/projects">${esc(t('Back to projects'))}</a></div>`; return; }
+  if (!p || p.del || (p.draft && !C.isMyDraft(p)) || (!p.draft && !projects().some((x) => x.id === p.id))) { main.innerHTML = `<div class="card empty">${esc(t('Project not found.'))} <a href="#/projects">${esc(t('Back to projects'))}</a></div>`; return; }
   const mgr = C.canManageProject(p);
   const ts = C.tasksOf(p.id), all = C.projectTasks(p.id);
   const hours = rows('timelogs').filter((l) => l.projectId === p.id).reduce((s, l) => s + Number(l.hours || 0), 0);
@@ -1019,7 +1020,7 @@ function viewProject(main, id, tab) {
       <div class="subtitle">${teamTag(p.teamId)} · ${esc(t('Owner'))}: ${esc(byId('members', p.ownerId)?.name || '-')} · ${esc(fmtDate(p.startDate, true))} → <span class="${late ? 'red' : ''}">${esc(fmtDate(p.dueDate, true))} (${p.status === 'completed' ? esc(t('Completed')) : esc(relDue(p.dueDate))})</span></div></div>
       ${mgr ? `<button class="btn" id="editProj">${esc(t('Edit'))}</button><button class="btn" id="cloneProj" title="${esc(t('Copy this project, its phases and tasks into a new draft one month later'))}">⧉ ${esc(t('Clone'))}</button><button class="btn primary" id="addTask">+ ${esc(t('Add task'))}</button>` : C.canProposeTask(p) ? `<button class="btn primary" id="addTask">+ ${esc(t('Propose a task'))}</button>` : ''}
     </div>
-    ${p.draft ? `<div class="card" style="margin-bottom:16px;background:#fff8e6;border-color:#f2d58a;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="tag draft">${esc(t('Draft'))}</span><span class="grow small">${esc(t('Only Leaders and Supervisors see this draft. Check names, dates and assignees, then publish it for the team.'))}</span><button class="btn primary" id="pubProj">${esc(t('Publish'))}</button></div>` : ''}
+    ${p.draft ? `<div class="card" style="margin-bottom:16px;background:#fff8e6;border-color:#f2d58a;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="tag draft">${esc(t('Draft'))}</span><span class="grow small">${esc(t('Only you see this draft and its tasks. It stays out of dashboards and reports. Check names, dates and assignees, then publish it for the team.'))}</span>${C.canManageProject(p) ? `<button class="btn primary" id="pubProj">${esc(t('Publish'))}</button>` : `<span class="small muted">${esc(t('Only a Leader or the team Supervisor can publish.'))}</span>`}</div>` : ''}
     <div class="stat-strip">
       <div class="kpi"><span class="lbl">${esc(t('Progress'))}</span><span class="val">${C.projectProgress(p.id)}%</span></div>
       <div class="kpi"><span class="lbl">${esc(t('Tasks'))}</span><span class="val">${all.length}</span></div>
@@ -1079,7 +1080,7 @@ function cloneProjectModal(p) {
   const src = C.tasksOf(p.id);
   modal({
     title: t('Clone project'),
-    body: `<p class="small muted" style="margin-top:0">${esc(t('A new draft is created with the same phases, tasks, assignees and hours. All dates move one month later, and status and progress start from zero. Only Leaders and Supervisors see it until you publish it.'))}</p>
+    body: `<p class="small muted" style="margin-top:0">${esc(t('A new draft is created with the same phases, tasks, assignees and hours. All dates move one month later, and status and progress start from zero. Only you see it until you publish it.'))}</p>
       <div class="form-grid"><label class="field full">${esc(t('Project name'))}<input type="text" name="name" value="${esc(p.name + ' ' + t('(copy)'))}" required></label>
       <div class="field full small muted">${esc(t('{n} tasks will be copied.', { n: src.length }))}</div></div>`,
     submit: t('Create draft'),
@@ -1403,7 +1404,7 @@ function memberModal(m) {
       $('#react', f)?.addEventListener('click', async () => { await C.updateMember(m, { active: true }); U.closeModal(); });
       $('#delm', f)?.addEventListener('click', () => confirmBox(t('Remove {name}? Their sign-in is switched off and they disappear from lists. Past time logs stay.', { name: m.name }), async () => {
         await C.updateMember(m, { active: false, del: true });
-        const b = C.batch(); rows('tasks').filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); }).forEach((x) => b.set('tasks', x.id, C.unassignChanges(x, m.id))); await b.commit();
+        const b = C.batch(); rows('tasks').filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt) && C.draftOk(x.projectId); }).forEach((x) => b.set('tasks', x.id, C.unassignChanges(x, m.id))); await b.commit();
       }, t('Remove')));
     },
     onSubmit: async (fd) => {
@@ -2104,7 +2105,7 @@ function noteModal(n) {
 const CAT_COLORS = ['#6c5ce7', '#0984e3', '#00b894', '#fdcb6e', '#e17055', '#d63031', '#e84393', '#636e72'];
 function viewCategories(main) {
   const cats = C.categories(), edit = C.isManager();
-  const count = (id) => rows('tasks').filter((x) => x.categoryId === id && C.isApproved(x)).length;
+  const count = (id) => tasks().filter((x) => x.categoryId === id).length;
   main.innerHTML = `
     <div class="page-head"><div class="grow"><h1>${esc(t('Config'))}</h1><div class="subtitle">${esc(t('Task templates to start new tasks from, and the business categories tasks are sorted into.'))}</div></div>
       ${edit ? `<button class="btn primary" id="tplNew">+ ${esc(t('New template'))}</button>` : ''}</div>

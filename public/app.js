@@ -756,7 +756,9 @@ function logTimeModal({ taskId, projectId, log, memberId, hours, title, intro } 
       if (!C.isManager() && fd.date > today()) throw new Error(t('You cannot log hours for a future date.'));
       const who = byId('members', fd.memberId || S.me.id);
       const data = { memberId: who.id, teamId: who.teamId || null, projectId: fd.projectId, taskId: fd.taskId || null, date: fd.date, hours, note: fd.note || '' };
-      if (editing && !C.canEditLog({ memberId: who.id })) throw new Error(t('You can only edit time of people in your team.'));
+      // an edit keeps the team the entry was logged under, unless it is moved to another person
+      if (editing && who.id === log.memberId) data.teamId = log.teamId ?? null;
+      if (editing && who.id !== log.memberId && !C.canEditLog({ memberId: who.id, teamId: data.teamId })) throw new Error(t('You can only edit time of people in your team.'));
       if (editing) await C.save('timelogs', log.id, { ...data, editedBy: S.me.id, editedAt: Date.now() });
       else await C.save('timelogs', null, { ...data, createdAt: C.serverTimestamp() });
       toast(t('Time saved.'));

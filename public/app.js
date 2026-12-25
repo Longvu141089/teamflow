@@ -1020,7 +1020,7 @@ function viewProject(main, id, tab) {
       <div class="subtitle">${teamTag(p.teamId)} · ${esc(t('Owner'))}: ${esc(byId('members', p.ownerId)?.name || '-')} · ${esc(fmtDate(p.startDate, true))} → <span class="${late ? 'red' : ''}">${esc(fmtDate(p.dueDate, true))} (${p.status === 'completed' ? esc(t('Completed')) : esc(relDue(p.dueDate))})</span></div></div>
       ${mgr ? `<button class="btn" id="editProj">${esc(t('Edit'))}</button><button class="btn" id="cloneProj" title="${esc(t('Copy this project, its phases and tasks into a new draft one month later'))}">⧉ ${esc(t('Clone'))}</button><button class="btn primary" id="addTask">+ ${esc(t('Add task'))}</button>` : C.canProposeTask(p) ? `<button class="btn primary" id="addTask">+ ${esc(t('Propose a task'))}</button>` : ''}
     </div>
-    ${p.draft ? `<div class="card" style="margin-bottom:16px;background:#fff8e6;border-color:#f2d58a;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="tag draft">${esc(t('Draft'))}</span><span class="grow small">${esc(t('Only you see this draft and its tasks. It stays out of dashboards and reports. Check names, dates and assignees, then publish it for the team.'))}</span><button class="btn primary" id="pubProj">${esc(t('Publish'))}</button></div>` : ''}
+    ${p.draft ? `<div class="card" style="margin-bottom:16px;background:#fff8e6;border-color:#f2d58a;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span class="tag draft">${esc(t('Draft'))}</span><span class="grow small">${esc(t('Only you see this draft and its tasks. It stays out of dashboards and reports. Check names, dates and assignees, then publish it for the team.'))}</span>${C.canManageProject(p) ? `<button class="btn primary" id="pubProj">${esc(t('Publish'))}</button>` : `<span class="small muted">${esc(t('Only a Leader or the team Supervisor can publish.'))}</span>`}</div>` : ''}
     <div class="stat-strip">
       <div class="kpi"><span class="lbl">${esc(t('Progress'))}</span><span class="val">${C.projectProgress(p.id)}%</span></div>
       <div class="kpi"><span class="lbl">${esc(t('Tasks'))}</span><span class="val">${all.length}</span></div>
@@ -1404,7 +1404,7 @@ function memberModal(m) {
       $('#react', f)?.addEventListener('click', async () => { await C.updateMember(m, { active: true }); U.closeModal(); });
       $('#delm', f)?.addEventListener('click', () => confirmBox(t('Remove {name}? Their sign-in is switched off and they disappear from lists. Past time logs stay.', { name: m.name }), async () => {
         await C.updateMember(m, { active: false, del: true });
-        const b = C.batch(); rows('tasks').filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt); }).forEach((x) => b.set('tasks', x.id, C.unassignChanges(x, m.id))); await b.commit();
+        const b = C.batch(); rows('tasks').filter((x) => { const pt = C.partOf(x, m.id); return pt && !C.partDone(pt) && C.draftOk(x.projectId); }).forEach((x) => b.set('tasks', x.id, C.unassignChanges(x, m.id))); await b.commit();
       }, t('Remove')));
     },
     onSubmit: async (fd) => {

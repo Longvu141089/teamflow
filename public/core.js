@@ -60,7 +60,11 @@ export const projects = () => {
   const mine = new Set(rows('tasks').filter((x) => isAssigned(x, meId()) || (!!meId() && x.leadId === meId())).map((x) => x.projectId));
   return ps.filter((p) => (!!myTeam() && p.teamId === myTeam()) || mine.has(p.id));
 };
-export const isMyDraft = (p) => !!p && !!p.draft && !!S.me && p.createdBy === S.me.id;
+// a draft whose creator has left (removed or switched off) passes to the Leader, so it is never stranded
+const creatorGone = (p) => { const m = p.createdBy ? byId('members', p.createdBy) : null; return !m || m.del === true || m.active === false; };
+export const isMyDraft = (p) => !!p && !!p.draft && !!S.me && (p.createdBy === S.me.id || (isLeader() && creatorGone(p)));
+// whether this person may change the tasks of a project (a draft only by its owner)
+export const draftOk = (pid) => { const p = byId('projects', pid); return !p || !p.draft || isMyDraft(p); };
 export const draftProjects = () => rows('projects').filter(isMyDraft);
 // approved tasks of one project (drafts included)
 export const tasksOf = (pid) => rows('tasks').filter((x) => x.projectId === pid && isApproved(x) && visibleTask(x));

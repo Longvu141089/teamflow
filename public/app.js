@@ -476,7 +476,7 @@ function refreshDrawer(force) {
       ${subtaskSection(tk)}
       <div>
         <div class="card-head"><h3 style="margin:0">${esc(t('Time'))}</h3><span class="muted small">${fmtHours(logged)} / ${fmtHours(tk.estHours)} ${esc(t('estimated'))}</span><span class="grow"></span>${canLog ? `<button class="btn sm" id="dLog">+ ${esc(t('Log time'))}</button>` : ''}</div>
-        ${logs.length ? `<table class="tbl"><tbody>${logs.slice(0, 8).map((l) => `<tr><td class="nowrap">${esc(fmtDate(l.date))}</td><td>${person(l.memberId)}</td><td>${fmtHours(l.hours)}</td><td class="muted small">${esc(l.note || '')}</td></tr>`).join('')}</tbody></table>` : `<div class="muted small">${esc(t('No time logged yet.'))}</div>`}
+        ${logs.length ? `<table class="tbl"><tbody>${logs.slice(0, 8).map((l) => `<tr><td class="nowrap">${esc(fmtDate(l.date))}</td><td>${person(l.memberId)}</td><td>${fmtHours(l.hours)}</td><td class="muted small">${esc(l.note || '')}</td><td class="right">${C.canEditLog(l) ? `<button class="btn ghost sm" data-logedit="${esc(l.id)}" title="${esc(t('Edit time entry'))}">✎</button>` : ''}</td></tr>`).join('')}</tbody></table>` : `<div class="muted small">${esc(t('No time logged yet.'))}</div>`}
       </div>
       <div>
         <h3>${esc(t('Comments'))} (${cs.length})</h3>
@@ -711,15 +711,26 @@ function newTaskModal({ projectId, phaseId, status } = {}) {
   });
 }
 
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-logedit]');
+  if (!b) return;
+  e.stopPropagation();
+  const l = byId('timelogs', b.dataset.logedit);
+  if (l && C.canEditLog(l)) logTimeModal({ log: l });
+});
 // =================================================================== log time modal
 function logTimeModal({ taskId, projectId, log, memberId, hours, title, intro } = {}) {
   const editing = !!log;
   const mine = (tk) => C.isAssigned(tk, S.me.id) || tk.leadId === S.me.id;
-  const taskList = tasks().filter((tk) => !C.isDone(tk) || tk.id === (log?.taskId || taskId)).filter((tk) => mine(tk) || C.canManageTask(tk));
-  const projList = projects().filter((p) => C.canManageProject(p) || tasks().some((tk) => tk.projectId === p.id && mine(tk)));
+  const keepTask = log?.taskId || taskId;
+  const taskList = tasks().filter((tk) => tk.id === keepTask || ((!C.isDone(tk)) && (mine(tk) || C.canManageTask(tk))));
+  const projList = projects().filter((p) => p.id === log?.projectId || C.canManageProject(p) || tasks().some((tk) => tk.projectId === p.id && mine(tk)));
+  if (log?.projectId && !projList.some((p) => p.id === log.projectId) && byId('projects', log.projectId)) projList.push(byId('projects', log.projectId));
+  if (keepTask && !taskList.some((x) => x.id === keepTask) && byId('tasks', keepTask)) taskList.push(byId('tasks', keepTask));
   const tk0 = byId('tasks', log?.taskId || taskId);
   const p0 = tk0 ? tk0.projectId : (log?.projectId || projectId || projList[0]?.id);
   const people = C.isManager() ? activeMembers().filter((m) => C.canManageTeam(m.teamId) || m.id === S.me.id) : [S.me];
+  if (editing && !people.some((m) => m.id === log.memberId) && byId('members', log.memberId)) people.push(byId('members', log.memberId));
   modal({
     title: title || (editing ? t('Edit time entry') : t('Log time')),
     body: `${intro ? `<p class="small muted" style="margin-top:0">${esc(intro)}</p>` : ''}<div class="form-grid">
@@ -745,7 +756,8 @@ function logTimeModal({ taskId, projectId, log, memberId, hours, title, intro } 
       if (!C.isManager() && fd.date > today()) throw new Error(t('You cannot log hours for a future date.'));
       const who = byId('members', fd.memberId || S.me.id);
       const data = { memberId: who.id, teamId: who.teamId || null, projectId: fd.projectId, taskId: fd.taskId || null, date: fd.date, hours, note: fd.note || '' };
-      if (editing) await C.save('timelogs', log.id, { ...data, editedBy: S.me.id });
+      if (editing && !C.canEditLog({ memberId: who.id })) throw new Error(t('You can only edit time of people in your team.'));
+      if (editing) await C.save('timelogs', log.id, { ...data, editedBy: S.me.id, editedAt: Date.now() });
       else await C.save('timelogs', null, { ...data, createdAt: C.serverTimestamp() });
       toast(t('Time saved.'));
     },
@@ -1058,7 +1070,7 @@ function viewProject(main, id, tab) {
     const max = Math.max(1, ...Object.values(byPerson));
     el.innerHTML = `<div class="grid g2"><div class="card"><h2>${esc(t('Hours by person'))}</h2>
       ${Object.entries(byPerson).sort((a, b) => b[1] - a[1]).map(([mid, h]) => `<div class="hbar-row"><span class="nm">${esc(byId('members', mid)?.name || '?')}</span><div class="stack"><i style="width:${(h / max) * 100}%;background:${esc(p.color)}"></i></div><span class="small right">${fmtHours(h)}</span></div>`).join('') || `<div class="muted">${esc(t('No time logged yet.'))}</div>`}</div>
-      <div class="card"><h2>${esc(t('Latest entries'))}</h2><div class="table-wrap"><table class="tbl"><tbody>${logs.slice(0, 30).map((l) => `<tr><td class="nowrap">${esc(fmtDate(l.date))}</td><td>${person(l.memberId)}</td><td class="small">${esc(byId('tasks', l.taskId)?.title || t('(Project-level work)'))}</td><td>${fmtHours(l.hours)}</td></tr>`).join('')}</tbody></table></div></div></div>`;
+      <div class="card"><h2>${esc(t('Latest entries'))}</h2><div class="table-wrap"><table class="tbl"><tbody>${logs.slice(0, 30).map((l) => `<tr><td class="nowrap">${esc(fmtDate(l.date))}</td><td>${person(l.memberId)}</td><td class="small">${esc(byId('tasks', l.taskId)?.title || t('(Project-level work)'))}</td><td>${fmtHours(l.hours)}</td><td class="right">${C.canEditLog(l) ? `<button class="btn ghost sm" data-logedit="${esc(l.id)}" title="${esc(t('Edit time entry'))}">✎</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div></div>`;
     return;
   }
   // list (grouped by phase)
@@ -1302,7 +1314,7 @@ function viewTime(main) {
   const lines = [...new Set(logs.map(keyOf))];
   const total = logs.reduce((s, l) => s + Number(l.hours || 0), 0);
   const dayTotal = (d) => logs.filter((l) => l.date === d).reduce((s, l) => s + Number(l.hours || 0), 0);
-  const canEdit = (l) => C.canManageTeam(l.teamId) || (l.memberId === S.me.id && l.createdAt && Date.now() - l.createdAt < 864e5);
+  const canEdit = (l) => C.canEditLog(l) || (l.memberId === S.me.id && l.createdAt && Date.now() - l.createdAt < 864e5);
   const viewable = C.isManager() ? activeMembers() : [S.me];
   main.innerHTML = `
     <div class="page-head"><div class="grow"><h1>${esc(t('Time tracking'))}</h1><div class="subtitle">${esc(t('Weekly timesheet'))}</div></div>
@@ -1322,7 +1334,7 @@ function viewTime(main) {
       </tbody><tfoot><tr><th>${esc(t('Total'))}</th>${days.map((d) => `<th class="right">${fmtHours(dayTotal(d))}</th>`).join('')}<th class="right">${fmtHours(total)}</th></tr></tfoot></table></div></div>
     <div class="card"><h2>${esc(t('Entries'))}</h2><div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('Date'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Task'))}</th><th>${esc(t('Hours'))}</th><th>${esc(t('Note'))}</th><th></th></tr></thead><tbody>
       ${logs.sort((a, b) => b.date.localeCompare(a.date)).map((l) => `<tr><td class="nowrap">${esc(fmtDate(l.date))}</td><td>${esc(byId('projects', l.projectId)?.name || '')}</td><td>${esc(byId('tasks', l.taskId)?.title || '-')}</td><td>${fmtHours(l.hours)}</td><td class="small">${esc(l.note || '')}${l.editedBy ? ` <span class="chip" title="${esc(byId('members', l.editedBy)?.name || '')}">${esc(t('edited'))}</span>` : ''}</td>
-        <td class="nowrap right">${C.canManageTeam(l.teamId) ? `<button class="btn sm" data-editlog="${esc(l.id)}">${esc(t('Edit'))}</button>` : ''}${canEdit(l) ? ` <button class="btn sm danger" data-dellog="${esc(l.id)}">✕</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="6" class="empty">-</td></tr>`}
+        <td class="nowrap right">${C.canEditLog(l) ? `<button class="btn sm" data-logedit="${esc(l.id)}">${esc(t('Edit'))}</button>` : ''}${canEdit(l) ? ` <button class="btn sm danger" data-dellog="${esc(l.id)}">✕</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="6" class="empty">-</td></tr>`}
     </tbody></table></div>
     ${!C.isManager() ? `<p class="small muted">${esc(t('You can remove your own entry within 24 hours. To fix older entries, ask your Supervisor.'))}</p>` : ''}</div>`;
   const go = (n) => { ui.timeWeek = addDays(wk, n); remember(); render(); };
@@ -1331,7 +1343,6 @@ function viewTime(main) {
   $('#wNow', main).addEventListener('click', () => { ui.timeWeek = null; remember(); render(); });
   $('#tWho', main)?.addEventListener('change', (e) => { ui.timeWho = e.target.value; remember(); render(); });
   $('#tLog', main).addEventListener('click', () => logTimeModal({ memberId: person0.id }));
-  $$('[data-editlog]', main).forEach((b) => b.addEventListener('click', () => logTimeModal({ log: byId('timelogs', b.dataset.editlog) })));
   $$('[data-dellog]', main).forEach((b) => b.addEventListener('click', () => confirmBox(t('Delete this time entry?'), () => C.remove('timelogs', b.dataset.dellog))));
 }
 

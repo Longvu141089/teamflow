@@ -169,15 +169,21 @@ service cloud.firestore {
       let tk = get(/databases/$(database)/documents/tasks/$(id)).data;
       return approved(tk) && (onTask(tk) || tk.get('leadId', null) == me()) && projectOf(tk).get('draft', false) == false;
     }
+    function memberTeam(id) {
+      let path = /databases/$(database)/documents/members/$(id);
+      return exists(path) ? get(path).data.get('teamId', null) : null;
+    }
     match /timelogs/{lid} {
       allow read: if active();
       allow create: if stamped() && d().hours > 0 && d().hours <= 24 && (
         isLeader() || supOf(d().teamId)
         || (active() && d().memberId == me() && d().teamId == myTeam()
             && (d().get('taskId', null) == null || taskOk(d().taskId))));
-      // "edit time" is a Leader/Supervisor right; members can only remove their own entry within 24h
+      // "edit time" is a Leader/Supervisor right: the Leader edits anyone's entry, a Supervisor only entries of people
+      // now in their own team (before and after the change); members can only remove their own entry within 24h
       allow update: if stamped() && (isLeader()
-        || (supOf(old().teamId) && supOf(d().teamId))
+        || (isSup() && myTeam() != null && (supOf(d().teamId) || d().teamId == old().teamId)
+            && memberTeam(old().memberId) == myTeam() && memberTeam(d().memberId) == myTeam())
         // a task moved to another project by its Supervisor: its time entries follow it
         || (isSup() && onlyChanged(['projectId', 'u']) && old().get('taskId', null) != null
             && supOf(getAfter(/databases/$(database)/documents/tasks/$(old().taskId)).data.teamId)

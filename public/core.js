@@ -349,6 +349,9 @@ export const myTeam = () => S.me?.teamId || null;
 export const canManageTeam = (teamId) => isLeader() || (isSup() && !!myTeam() && teamId === myTeam());
 export const canManageProject = (p) => !!p && canManageTeam(p.teamId);
 export const canManageTask = (tk) => !!tk && canManageTeam(tk.teamId);
+// editing a time entry: the Leader edits anyone's; a Supervisor edits those of people in their own team
+// (now, or the team the entry was logged under)
+export const canEditLog = (l) => !!l && (isLeader() || (isSup() && !!myTeam() && (byId('members', l.memberId)?.teamId === myTeam() || l.teamId === myTeam())));
 // a person may update their own part of an approved task; managers may update anyone's part
 export const canUpdatePart = (tk, memberId) => canManageTask(tk) || (!!tk && isApproved(tk) && memberId === S.me?.id && isAssigned(tk, memberId));
 export const canUpdateTaskStatus = (tk) => canManageTask(tk) || (!!tk && isApproved(tk) && isAssigned(tk, S.me?.id));

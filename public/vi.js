@@ -14,6 +14,7 @@ export const VI = {
   'All statuses': 'Mọi trạng thái',
   'All teams': 'Tất cả nhóm',
   'All people': 'Tất cả mọi người',
+  'You can only edit time of people in your team.': 'Bạn chỉ sửa được giờ công của người trong tổ mình.',
   'Only a Leader or the team Supervisor can publish.': 'Chỉ Leader hoặc Supervisor của tổ mới Publish được.',
   'Save as draft: only you see it (and its tasks) until you publish it': 'Lưu nháp: chỉ mình bạn thấy dự án (và các task) cho đến khi Publish',
   'Load': 'Khối lượng',

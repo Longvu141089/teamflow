@@ -48,7 +48,8 @@ export const byId = (c, id) => (id ? S.data[c].get(id) : null);
 export const members = () => rows('members').sort((a, b) => a.name.localeCompare(b.name));
 export const activeMembers = () => members().filter((m) => m.active !== false);
 export const teams = () => rows('teams').sort((a, b) => a.name.localeCompare(b.name));
-// draft projects (cloned, not yet published) stay out of every list, count and dashboard
+// draft projects (new or cloned, not yet published) stay out of every list, count, report and dashboard;
+// only the person who created one sees it, on the Projects page
 const liveProjects = () => rows('projects').filter((p) => !p.draft);
 // Members see their own team's work only, plus any task they are on (and its project). Leaders and Supervisors see everything.
 const meId = () => S.me?.id;
@@ -59,7 +60,8 @@ export const projects = () => {
   const mine = new Set(rows('tasks').filter((x) => isAssigned(x, meId()) || (!!meId() && x.leadId === meId())).map((x) => x.projectId));
   return ps.filter((p) => (!!myTeam() && p.teamId === myTeam()) || mine.has(p.id));
 };
-export const draftProjects = () => rows('projects').filter((p) => p.draft && canManageProject(p));
+export const isMyDraft = (p) => !!p && !!p.draft && !!S.me && p.createdBy === S.me.id;
+export const draftProjects = () => rows('projects').filter(isMyDraft);
 // approved tasks of one project (drafts included)
 export const tasksOf = (pid) => rows('tasks').filter((x) => x.projectId === pid && isApproved(x) && visibleTask(x));
 // every approved task of a project, for counts and progress (a Member may not see all of them in lists)

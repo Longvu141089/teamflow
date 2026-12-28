@@ -28,9 +28,9 @@ function authShell(inner) {
     <div class="brand">${brandLogo()}<span class="grow" style="flex:1"></span>${langSwitch()}</div>
     ${inner}</div></div>`;
 }
-// CCM Teamflow logo: two chevrons (amber, teal) and the name
+// app name only, no logo image (Long's choice): "CCM" in amber, "Teamflow" beside it
 function brandLogo() {
-  return `<svg class="brand-ico" width="30" height="26" viewBox="0 0 34 30" aria-hidden="true"><path d="M2 3h11l9 12-9 12H2l9-12z" fill="#f4a523"/><path d="M14 3h9l9 12-9 12h-9l9-12z" fill="#3fb3c4"/></svg><span class="brand-text"><b>CCM</b> Teamflow</span>`;
+  return `<span class="brand-text"><b>CCM</b> Teamflow</span>`;
 }
 function langSwitch() {
   return `<span class="seg" data-lang-seg><button type="button" data-lang="vi" class="${lang() === 'vi' ? 'on' : ''}">VI</button><button type="button" data-lang="en" class="${lang() === 'en' ? 'on' : ''}">EN</button></span>`;

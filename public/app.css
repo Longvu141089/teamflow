@@ -506,3 +506,110 @@ path.click:hover, i.click:hover { opacity: .8; }
 .dash-cap .cap-row.dcap { grid-template-columns: minmax(120px, 1.1fr) 2fr minmax(110px, auto); }
 .dash-cap .cap-row.dcap .person.link { cursor: pointer; }
 @media (max-width: 700px) { .dash-cap .cap-row.dcap { grid-template-columns: 1fr; } }
+
+/* =================================================================== CCM theme
+   Deep teal + amber, light teal surfaces (company style guide). Overrides the base palette above. */
+:root {
+  --bg: #f1f7f8;
+  --surface: #ffffff;
+  --ink: #0d2b35;
+  --ink-2: #3d5560;
+  --ink-3: #64798a;
+  --line: #d8e6ea;
+  --line-2: #e9f2f4;
+  --accent: #0f7487;
+  --accent-soft: #e1f1f4;
+  --black: #0b4a5b;
+  --teal-dark: #083947;
+  --teal: #0f7487;
+  --teal-soft: #e6f3f5;
+  --gold: #f4a523;
+  --gold-soft: #fff4dc;
+}
+h1 { color: var(--black); text-transform: uppercase; letter-spacing: .01em; font-weight: 800; }
+.page-head h1::after { content: ""; display: block; width: 44px; height: 4px; border-radius: 2px; background: var(--gold); margin-top: 6px; }
+.subtitle { color: var(--ink-3); }
+.card-head h2, .card > h2 { color: var(--black); }
+.card { border-color: var(--line); }
+
+/* sidebar: deep teal with amber marks */
+.sidebar { background: linear-gradient(180deg, var(--teal-dark) 0%, #0b4a5b 100%); border-right: 0; color: #e6f3f5; }
+.brand { color: #fff; letter-spacing: .02em; }
+.brand-mark { width: auto; min-width: 30px; padding: 0 7px; background: var(--gold); color: var(--teal-dark); font-weight: 900; font-size: 12.5px; letter-spacing: .04em; border-radius: 7px; }
+.brand-name { font-weight: 800; }
+.nav a { color: #c5dde3; border-left: 3px solid transparent; border-radius: 0 7px 7px 0; }
+.nav a:hover { background: rgba(255,255,255,.07); color: #fff; }
+.nav a.active { background: rgba(255,255,255,.12); color: #fff; border-left-color: var(--gold); }
+.nav a.active .ico { filter: none; }
+.sidebar-foot { border-top-color: rgba(255,255,255,.14); }
+.sidebar .me-card { color: #fff; }
+.sidebar .me-card:hover { background: rgba(255,255,255,.08); }
+.sidebar .me-card .muted { color: #9fc0c8; }
+.sidebar .seg { background: transparent; border-color: rgba(255,255,255,.25); }
+.sidebar .seg button { color: #c5dde3; border-right-color: rgba(255,255,255,.25); }
+.sidebar .seg button.on { background: var(--gold); color: var(--teal-dark); }
+
+/* mobile top bar */
+.mobile-brand { display: inline-flex; align-items: center; gap: 6px; color: var(--black); }
+.mobile-brand .brand-mark { height: 24px; display: inline-grid; place-items: center; }
+
+/* buttons and controls */
+.btn.primary { background: var(--black); border-color: var(--black); }
+.btn.primary:hover { background: var(--teal-dark); }
+.btn.accent { background: var(--gold); border-color: var(--gold); color: var(--teal-dark); }
+.seg button.on { background: var(--black); }
+.pill-btn.on { border-color: #a9d3dc; }
+input:focus, select:focus, textarea:focus { outline-color: #a9d3dc; }
+.tabs a.on { border-bottom-color: var(--gold); color: var(--black); }
+.count-badge { background: var(--black); }
+.prog .bar > i { background: var(--teal); }
+
+/* KPI tiles: light teal cards with a teal top rule, like the pillar cards */
+.kpi { background: linear-gradient(180deg, var(--teal-soft) 0%, #fff 70%); border-color: #cfe4e9; border-top: 3px solid var(--teal); }
+.kpi .val { color: var(--black); }
+.kpi.alert { border-top-color: var(--red); background: #fff8f8; }
+.kpi.click:hover { border-color: #9ccbd5; border-top-color: var(--gold); }
+
+/* project cards and roles */
+.pcard { border-color: #cfe4e9; }
+.pcard:hover { border-color: #9ccbd5; }
+.role-leader { background: var(--black); }
+
+/* calendar today, toasts, tooltips */
+.cal th.today { background: var(--gold); color: var(--teal-dark); }
+.toast, .tip { background: var(--teal-dark); }
+
+/* sign-in page */
+.auth { background: radial-gradient(900px 500px at 0% 0%, rgba(244,165,35,.18) 0, transparent 60%), linear-gradient(135deg, #083947 0%, #0f7487 100%); }
+.auth-card .brand { color: var(--black); }
+
+/* logo: chevrons + "CCM Teamflow" (CCM in amber) */
+.brand { gap: 9px; font-size: 18px; }
+.brand-ico { flex: none; }
+.brand-text { font-weight: 600; white-space: nowrap; }
+.brand-text b { color: var(--gold); font-weight: 900; letter-spacing: .04em; }
+.auth-card .brand-text { color: var(--black); }
+.auth-card .brand-text b { color: #e0950f; }
+.mobile-brand { gap: 7px; font-size: 16px; }
+.mobile-brand .brand-ico { width: 24px; height: 21px; }
+.mobile-brand .brand-text b { color: #e0950f; }
+
+/* ===== CCM layout: horizontal top menu on desktop (Long's pick, 2026-12-28). Phones keep the ☰ drawer. ===== */
+@media (min-width: 861px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .sidebar { position: sticky; top: 0; height: auto; min-height: 0; z-index: 40; flex-direction: row; align-items: center; gap: 18px; padding: 0 22px; overflow: visible;
+    background: linear-gradient(90deg, var(--teal-dark) 0%, #0b4a5b 100%); box-shadow: 0 2px 10px rgba(8,57,71,.18); }
+  .sidebar .brand { padding: 0; margin: 0; flex: none; }
+  .nav { flex-direction: row; align-items: stretch; gap: 0; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  .nav a { border-left: 0; border-radius: 0; margin: 0; padding: 18px 11px 15px; border-bottom: 3px solid transparent; white-space: nowrap; }
+  .nav a:hover { background: rgba(255,255,255,.06); }
+  .nav a.active { background: transparent; border-left: 0; border-bottom-color: var(--gold); color: #fff; }
+  .nav .ico { display: none; }
+  .sidebar-foot { margin: 0; border: 0; padding: 0; display: flex; align-items: center; gap: 6px; flex: none; }
+  .sidebar-foot > div { padding: 0 !important; }
+  .sidebar .me-card { padding: 6px 8px; max-width: 190px; }
+  .sidebar .me-card .small { display: none; }
+  .main { max-width: 1320px; margin: 0 auto; width: 100%; }
+  .kpi { border-top: 0; background: #fff; box-shadow: 0 1px 0 var(--line), 0 6px 16px rgba(11,74,91,.08); }
+  .kpi .val { color: var(--teal); }
+}

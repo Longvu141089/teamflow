@@ -582,3 +582,14 @@ input:focus, select:focus, textarea:focus { outline-color: #a9d3dc; }
 /* sign-in page */
 .auth { background: radial-gradient(900px 500px at 0% 0%, rgba(244,165,35,.18) 0, transparent 60%), linear-gradient(135deg, #083947 0%, #0f7487 100%); }
 .auth-card .brand { color: var(--black); }
+
+/* logo: chevrons + "CCM Teamflow" (CCM in amber) */
+.brand { gap: 9px; font-size: 18px; }
+.brand-ico { flex: none; }
+.brand-text { font-weight: 600; white-space: nowrap; }
+.brand-text b { color: var(--gold); font-weight: 900; letter-spacing: .04em; }
+.auth-card .brand-text { color: var(--black); }
+.auth-card .brand-text b { color: #e0950f; }
+.mobile-brand { gap: 7px; font-size: 16px; }
+.mobile-brand .brand-ico { width: 24px; height: 21px; }
+.mobile-brand .brand-text b { color: #e0950f; }

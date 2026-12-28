@@ -25,8 +25,12 @@ if (!C.configured && !new URLSearchParams(location.search).has('emu')) {
 
 function authShell(inner) {
   return `<div class="auth"><div class="auth-card">
-    <div class="brand"><span class="brand-mark">CCM</span><span class="brand-name">Teamflow</span><span class="grow" style="flex:1"></span>${langSwitch()}</div>
+    <div class="brand">${brandLogo()}<span class="grow" style="flex:1"></span>${langSwitch()}</div>
     ${inner}</div></div>`;
+}
+// CCM Teamflow logo: two chevrons (amber, teal) and the name
+function brandLogo() {
+  return `<svg class="brand-ico" width="30" height="26" viewBox="0 0 34 30" aria-hidden="true"><path d="M2 3h11l9 12-9 12H2l9-12z" fill="#f4a523"/><path d="M14 3h9l9 12-9 12h-9l9-12z" fill="#3fb3c4"/></svg><span class="brand-text"><b>CCM</b> Teamflow</span>`;
 }
 function langSwitch() {
   return `<span class="seg" data-lang-seg><button type="button" data-lang="vi" class="${lang() === 'vi' ? 'on' : ''}">VI</button><button type="button" data-lang="en" class="${lang() === 'en' ? 'on' : ''}">EN</button></span>`;
@@ -120,7 +124,7 @@ function render() {
   root.innerHTML = `
   <div class="app">
     <aside class="sidebar" id="sidebar">
-      <div class="brand"><span class="brand-mark">CCM</span><span class="brand-name">Teamflow</span></div>
+      <div class="brand">${brandLogo()}</div>
       <nav class="nav">
         ${NAV.filter(([k]) => k !== 'categories' || C.isManager()).map(([k, ico, label]) => `<a href="#/${k}" class="${r.name === k ? 'active' : ''}"><span class="ico">${ico}</span>${esc(t(label))}
           ${k === 'home' && unreadNotes ? `<span class="count" title="${esc(t('Notifications'))}">${unreadNotes}</span>` : ''}
@@ -133,7 +137,7 @@ function render() {
       </div>
     </aside>
     <div>
-      <div class="mobile-bar"><button class="btn icon" id="menuBtn" aria-label="Menu">☰</button><b class="mobile-brand"><span class="brand-mark">CCM</span> Teamflow</b></div>
+      <div class="mobile-bar"><button class="btn icon" id="menuBtn" aria-label="Menu">☰</button><b class="mobile-brand">${brandLogo()}</b></div>
       <main class="main" id="main"></main>
     </div>
   </div>`;

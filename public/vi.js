@@ -321,7 +321,7 @@ export const VI = {
   'That login ID is already taken.': 'ID đăng nhập này đã có người dùng.',
   'The two new passwords do not match.': 'Hai mật khẩu mới không khớp.',
   'This account is not active. Ask your Leader or Supervisor.': 'Tài khoản này đã bị khóa. Hãy liên hệ Leader hoặc Supervisor.',
-  'This copy of TeamFlow is not connected to Firebase yet. Open firebase-config.js and paste your Firebase web config (see the setup guide, step 3).': 'Bản TeamFlow này chưa kết nối Firebase. Mở tệp firebase-config.js và dán cấu hình web Firebase của bạn (xem hướng dẫn cài đặt, bước 3).',
+  'This copy of CCM Teamflow is not connected to Firebase yet. Open firebase-config.js and paste your Firebase web config (see the setup guide, step 3).': 'Bản CCM Teamflow này chưa kết nối Firebase. Mở tệp firebase-config.js và dán cấu hình web Firebase của bạn (xem hướng dẫn cài đặt, bước 3).',
   'This week': 'Tuần này',
   'Time': 'Giờ công',
   'Time saved.': 'Đã lưu giờ công.',

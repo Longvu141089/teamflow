@@ -1,4 +1,4 @@
-// TeamFlow app shell: routing, layout and all screens.
+// CCM Teamflow app shell: routing, layout and all screens.
 import * as C from './core.js';
 import { S, esc, byId, rows, tasks, projects, members, activeMembers, teams, today, addDays, toast, errMsg } from './core.js';
 import * as U from './ui.js';
@@ -12,7 +12,7 @@ const remember = () => sessionStorage.setItem('tf_ui', JSON.stringify(ui));
 
 // =================================================================== boot
 if (!C.configured && !new URLSearchParams(location.search).has('emu')) {
-  root.innerHTML = authShell(`<h2>${esc(t('Almost there'))}</h2><p>${esc(t('This copy of TeamFlow is not connected to Firebase yet. Open firebase-config.js and paste your Firebase web config (see the setup guide, step 3).'))}</p>`);
+  root.innerHTML = authShell(`<h2>${esc(t('Almost there'))}</h2><p>${esc(t('This copy of CCM Teamflow is not connected to Firebase yet. Open firebase-config.js and paste your Firebase web config (see the setup guide, step 3).'))}</p>`);
 } else {
   root.innerHTML = `<div class="auth"><div class="muted">${esc(t('Loading...'))}</div></div>`;
   C.watchAuth(async (state, err) => {
@@ -25,7 +25,7 @@ if (!C.configured && !new URLSearchParams(location.search).has('emu')) {
 
 function authShell(inner) {
   return `<div class="auth"><div class="auth-card">
-    <div class="brand"><span class="brand-mark">TF</span>TeamFlow<span class="grow" style="flex:1"></span>${langSwitch()}</div>
+    <div class="brand"><span class="brand-mark">CCM</span><span class="brand-name">Teamflow</span><span class="grow" style="flex:1"></span>${langSwitch()}</div>
     ${inner}</div></div>`;
 }
 function langSwitch() {
@@ -120,7 +120,7 @@ function render() {
   root.innerHTML = `
   <div class="app">
     <aside class="sidebar" id="sidebar">
-      <div class="brand"><span class="brand-mark">TF</span>TeamFlow</div>
+      <div class="brand"><span class="brand-mark">CCM</span><span class="brand-name">Teamflow</span></div>
       <nav class="nav">
         ${NAV.filter(([k]) => k !== 'categories' || C.isManager()).map(([k, ico, label]) => `<a href="#/${k}" class="${r.name === k ? 'active' : ''}"><span class="ico">${ico}</span>${esc(t(label))}
           ${k === 'home' && unreadNotes ? `<span class="count" title="${esc(t('Notifications'))}">${unreadNotes}</span>` : ''}
@@ -133,7 +133,7 @@ function render() {
       </div>
     </aside>
     <div>
-      <div class="mobile-bar"><button class="btn icon" id="menuBtn" aria-label="Menu">☰</button><b>TeamFlow</b></div>
+      <div class="mobile-bar"><button class="btn icon" id="menuBtn" aria-label="Menu">☰</button><b class="mobile-brand"><span class="brand-mark">CCM</span> Teamflow</b></div>
       <main class="main" id="main"></main>
     </div>
   </div>`;

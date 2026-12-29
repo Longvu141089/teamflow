@@ -616,3 +616,10 @@ input:focus, select:focus, textarea:focus { outline-color: #a9d3dc; }
   .kpi .val { color: var(--teal); }
 }
 @media (min-width: 861px) and (max-width: 1599px) { .sidebar .me-card .nm { display: none !important; } .sidebar .me-card { padding: 4px; } }
+/* top menu: each item in its own box (Long, 2026-12-29) */
+@media (min-width: 861px) {
+  .nav { gap: 4px; align-items: center; padding: 10px 0; }
+  .nav a { padding: 7px 9px; border-radius: 7px; border: 1px solid rgba(255,255,255,.16); border-bottom: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.05); }
+  .nav a:hover { background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.3); }
+  .nav a.active { background: rgba(255,255,255,.14); border-color: var(--gold); box-shadow: inset 0 -3px 0 var(--gold); }
+}
